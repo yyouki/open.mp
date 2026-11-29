@@ -60,6 +60,19 @@ For the pinned executable:
 | `CVehicleStructure::m_pInfoPool` pointer storage | `0x00B4E680` | `VehicleModelInfo.h` |
 | `CTxdPool` pointer storage used by MTA | `0x00C8800C` | `CTxdPoolSA.cpp` |
 | `CTxdPool` capacity | 5,000 | project layout / MTA pool adapter |
+| GTA vehicle-pool pointer storage | `0x00B74494` | `CPools::ms_pVehiclePool` |
+| Initial GTA vehicle-pool capacity | 110 | `CPools::Initialise` |
+| `CPools::GetVehicle(handle)` | `0x0054FFF0` | `Pools.cpp` |
+| `CPools::GetVehicleRef(vehicle)` | `0x0054FFC0` | `Pools.cpp` |
+
+The `CVehiclePool` derives directly from `CPool<CVehicle, CHeli>`, so the
+pool header uses the pinned x86 `CPool` layout: storage pointer at `0x00`,
+one-byte slot-state array pointer at `0x04`, capacity at `0x08`, last-free
+index at `0x0C`, ownership byte at `0x10`, and no-memory policy byte at
+`0x11`; the header is `0x14` bytes. The native read-only vehicle probe checks
+this header and the full slot-state array before calling `CPools::GetVehicle`.
+The stock capacity is 110; the probe accepts bounded larger pools to allow
+well-behaved pool expansion while rejecting implausible capacities.
 
 The project already encodes the model-info and streaming-info layouts in
 `Windows/include/gta_sa_vehicle_model_info_layout.hpp`. The table addresses
