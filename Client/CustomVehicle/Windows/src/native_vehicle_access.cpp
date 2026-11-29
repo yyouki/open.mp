@@ -114,8 +114,10 @@ bool isExecutableProtection(DWORD protection) noexcept
     }
 }
 
-bool hasVerifiedGtaExecutableImage() noexcept
+bool hasExpectedGtaExecutableImageLayout() noexcept
 {
+    // The SDK registers this callback only after its exact SHA-256 profile gate.
+    // This local check independently validates the expected PE32 layout and code section.
     const auto module = GetModuleHandleW(nullptr);
     if (module == nullptr
         || reinterpret_cast<std::uintptr_t>(module) != GtaSa10UsImageBase
@@ -213,7 +215,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     }
     *output_model_id = -1;
 
-    if (!hasVerifiedGtaExecutableImage())
+    if (!hasExpectedGtaExecutableImageLayout())
     {
         return -2;
     }
