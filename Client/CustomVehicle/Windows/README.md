@@ -27,7 +27,7 @@ it accepts only the exact 32-bit GTA SA 1.0 US executable with SHA-256
 `a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`
 and image base `0x00400000`. The six network-hook profiles below do not expand
 that native executable profile. When the exact GTA profile is available, the ASI
-also registers an observation-only game-thread callback through the pinned
+also registers a profile-gated, read-only game-thread callback through the pinned
 `modkit-sdk` service. If the native GTA profile/service is unavailable, the
 network/download adapter remains enabled while the game-thread callback stays
 disabled. Other GTA executables, 64-bit variants, Android, and other operating
@@ -73,10 +73,17 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
 - Peeks (copies, never pops) the oldest pending RPC 164 record, maps its SA-MP
   vehicle ID through `SampPoolService::vehicle_handle`, and verifies the returned
   GTA handle with `GtaSaService::entity_exists` in the callback-scoped context.
-  This is a presence diagnostic only; it does not perform a custom-model swap.
+  After that check, a separately compiled Windows x86 helper calls the pinned
+  GTA `CPools::GetVehicle(handle)` entry (`0x54FFF0`) to read the current
+  `CEntity::m_nModelIndex` at offset `0x22`; it also verifies the entity type
+  field at offset `0x36`. The helper never returns or stores a GTA pointer.
+  `PendingVehicleBaseExistsOnGameThread` is true only when the live model ID
+  still equals the queued compatible base model ID. This is a read-only probe;
+  it does not perform a custom-model swap.
 - Exposes `CustomVehicleWindows_PendingVehicleBaseExistsOnGameThread`,
-  `CustomVehicleWindows_PendingVehicleIdOnGameThread`, and
-  `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread` for that probe.
+  `CustomVehicleWindows_PendingVehicleIdOnGameThread`,
+  `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`, and
+  `CustomVehicleWindows_PendingVehicleModelIdOnGameThread` for diagnostics.
 - Unregisters the game-thread callback with `unregister_and_wait` before releasing
   its callback context, queue, or workers. A failed drain keeps those dependencies
   alive for a later shutdown retry.
@@ -149,8 +156,9 @@ The build script rejects an embedded host that is not a 32-bit x86 PE DLL.
 The dedicated GitHub Actions workflow builds the same x86 artifact and uploads
 `custom-vehicle-windows-x86-asi.zip`. Download the artifact from the successful
 workflow run, extract `custom_vehicle_windows.asi`, and follow the install steps
-above. The artifact contains only the network/download adapter; it does not add
-the native GTA/RenderWare rendering backend.
+above. The artifact includes the network/download adapter and the guarded
+read-only GTA vehicle model-ID probe. It does not register custom model-info,
+load DFF/TXD into RenderWare, attach vehicle clumps, or swap spawned vehicles.
 
 ## Install
 
@@ -312,10 +320,12 @@ The matching RPC 165 handler cancels records that have not yet been popped.
 `CustomVehicleWindows_PopPendingVehicle` exposes that queue to a future
 processing consumer. The pinned SDK game-thread callback now uses a
 non-destructive peek, maps the queue-head SA-MP ID to a GTA vehicle handle, and
-checks entity existence in its scoped context. It leaves the record queued and
-does not mutate the vehicle or invoke the lifecycle controller. The controller
-is therefore not yet connected to concrete GTA model-info, streaming, RenderWare,
-or vehicle-swap operations.
+checks entity existence in its scoped context. After that, the Windows x86 helper
+uses the exact GTA SA 1.0 US `CPools::GetVehicle(handle)` entry to read the
+current entity model ID and verifies it against the expected base ID. No pointer
+is retained or exposed. The record remains queued and no entity is mutated.
+The lifecycle controller is still not connected to concrete GTA model-info,
+streaming, RenderWare, clump-attachment, or vehicle-swap operations.
 
 Consequently, the stock client can construct the compatible base vehicle, but
 the current adapter does not yet create a custom `CVehicleModelInfo`, stream
