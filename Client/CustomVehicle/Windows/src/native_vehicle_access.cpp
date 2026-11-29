@@ -37,6 +37,58 @@ struct VehiclePoolLayout
     std::uint8_t reserved[2];
 };
 
+struct TxdPoolLayout
+{
+    void* storage;
+    void* slot_states;
+    std::uint32_t capacity;
+    std::int32_t last_free_slot;
+    std::uint8_t owns_allocations;
+    std::uint8_t deal_with_no_memory;
+    std::uint8_t reserved[2];
+};
+
+struct TxdDefProbeLayout
+{
+    std::uint32_t rw_dictionary;
+    std::int16_t reference_count;
+    std::int16_t parent_index;
+    std::uint32_t name_hash;
+};
+
+struct StreamingInfoProbeLayout
+{
+    std::int16_t next_index;
+    std::int16_t previous_index;
+    std::int16_t next_index_on_cd;
+    std::uint8_t flags;
+    std::uint8_t image_id;
+    std::uint32_t cd_offset;
+    std::uint32_t cd_size;
+    std::uint8_t load_state;
+    std::uint8_t reserved[3];
+};
+
+inline constexpr std::uintptr_t TxdPoolPointerAddress = 0x00C8800Cu;
+inline constexpr std::uintptr_t StreamingInfoTableAddress = 0x008E4CC0u;
+inline constexpr std::uint32_t TxdPoolExpectedCapacity = 5000u;
+inline constexpr std::int32_t FirstTxdStreamingResourceId = 20000;
+inline constexpr std::int32_t TxdPoolSlotCount = 5000;
+inline constexpr std::int32_t StreamingInfoEntryCount = 26316;
+inline constexpr std::uint8_t PoolSlotEmptyMask = 0x80u;
+inline constexpr std::uint8_t StreamingLoadStateNotLoaded = 0u;
+
+static_assert(sizeof(TxdPoolLayout) == 0x14u);
+static_assert(offsetof(TxdPoolLayout, storage) == 0x00u);
+static_assert(offsetof(TxdPoolLayout, slot_states) == 0x04u);
+static_assert(offsetof(TxdPoolLayout, capacity) == 0x08u);
+static_assert(offsetof(TxdPoolLayout, last_free_slot) == 0x0Cu);
+static_assert(offsetof(TxdPoolLayout, owns_allocations) == 0x10u);
+static_assert(offsetof(TxdPoolLayout, deal_with_no_memory) == 0x11u);
+static_assert(sizeof(TxdDefProbeLayout) == 0x0Cu);
+static_assert(sizeof(StreamingInfoProbeLayout) == 0x14u);
+static_assert(FirstTxdStreamingResourceId + TxdPoolSlotCount <= StreamingInfoEntryCount);
+
 inline constexpr std::uint32_t MinimumVehiclePoolCapacity = 110u;
 inline constexpr std::uint32_t MaximumVehiclePoolCapacity = 4096u;
 
@@ -98,6 +150,71 @@ bool isCommittedReadableRange(const void* address, std::size_t size) noexcept
         if (memory_info.State != MEM_COMMIT
             || (memory_info.Protect & PAGE_GUARD) != 0u
             || !isReadableProtection(memory_info.Protect))
+        {
+            return false;
+        }
+
+        const auto region_start = reinterpret_cast<std::uintptr_t>(memory_info.BaseAddress);
+        const auto region_size = static_cast<std::uintptr_t>(memory_info.RegionSize);
+        if (cursor < region_start
+            || region_size > std::numeric_limits<std::uintptr_t>::max() - region_start)
+        {
+            return false;
+        }
+
+        const auto region_end = region_start + region_size;
+        if (region_end <= cursor)
+        {
+            return false;
+        }
+
+        cursor = region_end < requested_end ? region_end : requested_end;
+    }
+
+    return true;
+}
+
+bool isWritableProtection(DWORD protection) noexcept
+{
+    switch (protection & 0xFFu)
+    {
+        case PAGE_READWRITE:
+        case PAGE_WRITECOPY:
+        case PAGE_EXECUTE_READWRITE:
+        case PAGE_EXECUTE_WRITECOPY:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool isCommittedWritableRange(const void* address, std::size_t size) noexcept
+{
+    if (address == nullptr || size == 0u)
+    {
+        return false;
+    }
+
+    const auto requested_start = reinterpret_cast<std::uintptr_t>(address);
+    if (size > std::numeric_limits<std::uintptr_t>::max() - requested_start)
+    {
+        return false;
+    }
+    const auto requested_end = requested_start + size;
+    auto cursor = requested_start;
+
+    while (cursor < requested_end)
+    {
+        MEMORY_BASIC_INFORMATION memory_info {};
+        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &memory_info, sizeof(memory_info))
+            != sizeof(memory_info))
+        {
+            return false;
+        }
+
+        if (memory_info.State != MEM_COMMIT
+            || (memory_info.Protect & PAGE_GUARD) != 0u
+            || !isWritableProtection(memory_info.Protect))
         {
             return false;
         }
@@ -282,4 +399,87 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
 
     *output_model_id = static_cast<std::int32_t>(snapshot.model_index);
     return 1;
+}
+
+
+extern "C" std::int32_t custom_vehicle_windows_native_is_txd_slot_vacant(
+    std::int32_t txd_pool_slot) noexcept
+{
+    if (txd_pool_slot < 0 || txd_pool_slot >= TxdPoolSlotCount)
+    {
+        return -1;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    const auto* pool_pointer_address = reinterpret_cast<const void*>(TxdPoolPointerAddress);
+    if (!isCommittedReadableRange(pool_pointer_address, sizeof(void*)))
+    {
+        return -2;
+    }
+
+    void* pool_address = nullptr;
+    std::memcpy(&pool_address, pool_pointer_address, sizeof(pool_address));
+    if (!isCommittedReadableRange(pool_address, sizeof(TxdPoolLayout)))
+    {
+        return -2;
+    }
+
+    TxdPoolLayout pool {};
+    std::memcpy(&pool, pool_address, sizeof(pool));
+    if (pool.capacity != TxdPoolExpectedCapacity)
+    {
+        return -2;
+    }
+
+    constexpr std::size_t TxdPoolStorageBytes =
+        static_cast<std::size_t>(TxdPoolExpectedCapacity) * sizeof(TxdDefProbeLayout);
+    if (!isCommittedWritableRange(pool.storage, TxdPoolStorageBytes)
+        || !isCommittedWritableRange(pool.slot_states, TxdPoolExpectedCapacity))
+    {
+        return -2;
+    }
+
+    const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
+    if ((slot_states[txd_pool_slot] & PoolSlotEmptyMask) == 0u)
+    {
+        return 0;
+    }
+
+    const auto resource_id = FirstTxdStreamingResourceId + txd_pool_slot;
+    if (resource_id < 0 || resource_id >= StreamingInfoEntryCount)
+    {
+        return -2;
+    }
+
+    const auto streaming_offset =
+        static_cast<std::size_t>(resource_id) * sizeof(StreamingInfoProbeLayout);
+    if (streaming_offset > std::numeric_limits<std::uintptr_t>::max() - StreamingInfoTableAddress)
+    {
+        return -2;
+    }
+
+    const auto streaming_info_address =
+        reinterpret_cast<const void*>(StreamingInfoTableAddress + streaming_offset);
+    if (!isCommittedWritableRange(streaming_info_address, sizeof(StreamingInfoProbeLayout)))
+    {
+        return -2;
+    }
+
+    StreamingInfoProbeLayout streaming_info {};
+    std::memcpy(&streaming_info, streaming_info_address, sizeof(streaming_info));
+    const bool streaming_entry_is_initialized =
+        streaming_info.next_index == -1
+        && streaming_info.previous_index == -1
+        && streaming_info.next_index_on_cd == -1
+        && streaming_info.flags == 0u
+        && streaming_info.image_id == 0u
+        && streaming_info.cd_offset == 0u
+        && streaming_info.cd_size == 0u
+        && streaming_info.load_state == StreamingLoadStateNotLoaded;
+
+    return streaming_entry_is_initialized ? 1 : 0;
 }
