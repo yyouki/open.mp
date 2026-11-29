@@ -46,9 +46,11 @@ std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
     std::int32_t* output_txd_pool_slot) noexcept;
 
 /*
- * Removes only an allocated TXD slot with null dictionary, zero references,
- * no parent, and a reset streaming record. Active/partially loaded TXDs are refused.
- * Must run on the verified GTA game thread. Returns 1 after vacancy is verified.
+ * Rolls back only a slot previously allocated by this backend, and only while it
+ * has a null dictionary, zero references, no parent, and a reset streaming record.
+ * Active/partially loaded or foreign TXD slots are refused. Must run on the verified
+ * GTA game thread. Returns 1 after vacancy is verified, 0 when refused, and negative
+ * values for invalid input or an unsafe native profile.
  */
 std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
     std::int32_t txd_pool_slot) noexcept;
