@@ -139,6 +139,79 @@ TXD lifecycle requirements:
 Do not free a TXD slot merely because a dictionary pointer is null. The
 streaming record and pending requests must also be reset.
 
+## TXD pool interface layout and safe slot allocation
+
+The pinned MTA GTA SA 1.0 US wrapper exposes the TXD pool pointer at
+`0x00C8800C`. The interface used by MTA is a 20-byte x86 structure:
+
+| Offset | Field | Type |
+| ---: | --- | --- |
+| `0x00` | `m_pObjects` | pointer to TXD pool object storage |
+| `0x04` | `m_byteMap` | pointer to one-byte slot-state entries |
+| `0x08` | `m_nSize` | signed 32-bit slot capacity |
+| `0x0C` | `m_nFirstFree` | signed 32-bit allocation cursor |
+| `0x10` | `m_bOwnsAllocations` | byte |
+| `0x11` | `field_11` | byte |
+
+The slot-state byte is a bitfield: generation/ID occupies the lower seven
+bits and `bEmpty` occupies the high bit. A TXD object is 12 bytes:
+
+| Offset | Field | Type |
+| ---: | --- | --- |
+| `0x00` | `rwTexDictonary` | pointer |
+| `0x04` | `usUsagesCount` | unsigned 16-bit |
+| `0x06` | `usParentIndex` | unsigned 16-bit |
+| `0x08` | `hash` | unsigned 32-bit |
+
+This layout is design evidence from the pinned MTA revision, not an invitation
+to blindly cast native pool memory. A Windows accessor must verify the exact
+GTA profile, readable/writable ranges for the pool object and every selected
+slot, positive bounded `m_nSize`, non-null object/state arrays, and the
+computed slot offset/stride before reading or writing.
+
+### Critical allocation rule
+
+The MTA `CPoolSAInterface::AllocateAt(index)` implementation does **not**
+validate the index, does not check `bEmpty`, and does not confirm the pool arrays
+are initialized before it writes. It computes the object pointer from
+`m_pObjects + index * stride`, zero-assigns the object, marks the slot occupied,
+and adjusts the generation byte. Calling it with an untrusted, out-of-range,
+or already occupied index can corrupt memory or overwrite a live dictionary.
+
+The MTA wrapper first invokes this helper only after its caller has selected a
+free slot. Our native allocator must go further and perform all checks itself:
+
+1. Run only on the verified game thread and only after the strict native
+   executable gate has passed.
+2. Validate the pool pointer and the full 20-byte pool-header range.
+3. Read and bound `m_nSize` (expected TXD pool capacity is 5,000); validate
+   `m_pObjects` and `m_byteMap` across their complete required ranges.
+4. Select the desired slot from the registry, then require
+   `0 <= slot < m_nSize` and the corresponding `bEmpty` bit to be set.
+5. Validate the full 12-byte object range using the correct object stride
+   before creating a slot. Do not trust a computed pointer until the range check
+   succeeds.
+6. Only then allocate the requested exact slot and initialize every field:
+   null RenderWare dictionary, zero usages, parent `-1`, and deterministic
+   uppercase name hash.
+7. On teardown, call the corresponding TXD removal semantics, release the pool
+   slot only after streaming has cleared the dictionary and references, and
+   verify both `bEmpty` and the reset TXD streaming record before registry reuse.
+
+The pool has a `GetFreeSlot()` helper, but it is only safe after its pool object
+and map pointers have been validated. It selects a currently empty slot; it does
+not itself allocate it. The actual `AllocateAt` remains unsafe to call before
+the independent index/occupancy/range checks above.
+
+MTA's source also confirms the field initialization pattern in
+[`CTxdPoolSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTxdPoolSA.cpp)
+and the interface layout in
+[`CPoolSAInterface.h`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CPoolSAInterface.h)
+and
+[`CTextureDictonarySA.h`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTextureDictonarySA.h).
+The pool's address and layout must not be assumed for another executable,
+platform, or architecture.
+
 ## DFF parsing, collision, and clump attachment
 
 The pinned MTA implementation demonstrates reading a DFF from a memory buffer:
