@@ -581,9 +581,9 @@ fn execute_txd_slot_operation(
             }
 
             if native_vacant != 1 {
-                // The TXD still has a dictionary/reference or streaming state.
-                // Keep the mapping retired so the caller can retry after teardown.
-                result.status = -3;
+                // -2 is the native profile/layout safety failure, not an occupied slot.
+                // Keep the retired mapping so no caller can reuse it after a failed check.
+                result.status = if native_vacant == -2 { -100 } else { -3 };
                 result.txd_pool_slot = txd_pool_slot;
                 result.txd_resource_id = txd_resource_id;
                 return result;
@@ -2522,7 +2522,8 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
-        custom_vehicle_pending_vehicle_queue_cancel,
+        TxdSlotOperationKind, TxdSlotOperationRequest, TxdSlotOperationResult,
+        TxdSlotOperationState, custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
         custom_vehicle_pending_vehicle_queue_pop, custom_vehicle_pending_vehicle_queue_size,
@@ -2627,6 +2628,53 @@ mod tests {
         ] {
             assert!(super::supports_network_version(version));
         }
+    }
+
+    #[test]
+    fn txd_slot_operation_state_serializes_requests_and_publishes_results() {
+        let mut operations = TxdSlotOperationState::default();
+        let allocate = TxdSlotOperationRequest {
+            kind: TxdSlotOperationKind::Allocate,
+            custom_model_id: 30_123,
+        };
+        let release = TxdSlotOperationRequest {
+            kind: TxdSlotOperationKind::Release,
+            custom_model_id: 30_123,
+        };
+
+        assert!(!operations.has_pending_work());
+        assert!(operations.enqueue(allocate));
+        assert!(!operations.enqueue(release)); // One request may be outstanding.
+        assert!(operations.has_pending_work());
+
+        assert_eq!(operations.take(), Some(allocate));
+        assert!(operations.has_pending_work()); // Processing also blocks new work.
+        assert_eq!(operations.take(), None);
+        assert!(!operations.enqueue(release));
+
+        let completed = TxdSlotOperationResult {
+            kind: TxdSlotOperationKind::Allocate,
+            custom_model_id: 30_123,
+            status: 1,
+            txd_pool_slot: 17,
+            txd_resource_id: 20_017,
+        };
+        operations.complete(completed);
+        assert!(!operations.has_pending_work());
+        assert_eq!(operations.result, Some(completed));
+
+        // A new request invalidates the previous result before it is processed.
+        assert!(operations.enqueue(release));
+        assert_eq!(operations.result, None);
+        assert_eq!(operations.take(), Some(release));
+        operations.complete(TxdSlotOperationResult {
+            kind: TxdSlotOperationKind::Release,
+            custom_model_id: 30_123,
+            status: 1,
+            txd_pool_slot: 17,
+            txd_resource_id: 20_017,
+        });
+        assert!(!operations.has_pending_work());
     }
 
     #[test]
