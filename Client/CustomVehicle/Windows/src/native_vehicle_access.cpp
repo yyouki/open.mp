@@ -5,6 +5,7 @@
 #include <custom_vehicle_windows_native.hpp>
 #include <custom_vehicle_windows_txd_pool.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
@@ -81,6 +82,9 @@ inline constexpr std::int32_t TxdPoolSlotCount = 5000;
 inline constexpr std::int32_t StreamingInfoEntryCount = 26316;
 inline constexpr std::uint8_t PoolSlotEmptyMask = 0x80u;
 inline constexpr std::uint8_t StreamingLoadStateNotLoaded = 0u;
+
+// Accessed only by the verified game-thread allocator/rollback callbacks.
+std::array<bool, TxdPoolSlotCount> AllocatedTxdSlotsByThisBackend {};
 
 static_assert(sizeof(TxdPoolLayout) == 0x14u);
 static_assert(offsetof(TxdPoolLayout, storage) == 0x00u);
@@ -425,7 +429,7 @@ bool isTxdStreamingInfoInitialized(std::int32_t txd_pool_slot) noexcept
 
     const auto streaming_info_address =
         reinterpret_cast<const void*>(StreamingInfoTableAddress + streaming_offset);
-    if (!isCommittedReadableRange(streaming_info_address, sizeof(StreamingInfoProbeLayout)))
+    if (!isCommittedWritableRange(streaming_info_address, sizeof(StreamingInfoProbeLayout)))
     {
         return false;
     }
@@ -591,7 +595,9 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
     {
         return 0;
     }
-    if (candidate_slot < 0 || !isTxdStreamingInfoInitialized(candidate_slot))
+    if (candidate_slot < 0
+        || AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(candidate_slot)]
+        || !isTxdStreamingInfoInitialized(candidate_slot))
     {
         return -2;
     }
@@ -613,16 +619,31 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
         return -3;
     }
 
+    if (allocated_slot < 0 || allocated_slot >= TxdPoolSlotCount)
+    {
+        return -3;
+    }
+
     const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
     TxdDefProbeLayout definition {};
     if ((slot_states[allocated_slot] & PoolSlotEmptyMask) != 0u
+        || AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(allocated_slot)]
         || !readTxdSlotDefinition(pool, allocated_slot, definition)
         || definition.rw_dictionary != 0u
         || definition.reference_count != 0
-        || definition.parent_index != -1)
+        || definition.parent_index != -1
+        || !isTxdStreamingInfoInitialized(allocated_slot))
     {
-        // Do not publish an unexpected or partially initialized native entry.
-        // A later stage can perform a profile-specific recovery after proving ownership.
+        // Do not claim ownership of an unexpected or partially initialized entry.
+        return -3;
+    }
+
+    AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(allocated_slot)] = true;
+    if (allocated_slot != candidate_slot)
+    {
+        // AddTxdSlot did allocate this slot, but it did not match our preflight.
+        // Roll back only after recording ownership and rechecking empty-state invariants.
+        (void)custom_vehicle_windows_native_rollback_empty_txd_slot(allocated_slot);
         return -3;
     }
 
@@ -643,6 +664,12 @@ extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
         return -2;
     }
 
+    const auto slot_index = static_cast<std::size_t>(txd_pool_slot);
+    if (!AllocatedTxdSlotsByThisBackend[slot_index])
+    {
+        return 0;
+    }
+
     TxdPoolLayout pool {};
     if (!readValidatedTxdPool(pool) || !isAllocatedTxdSlotEmptyAndSafe(pool, txd_pool_slot))
     {
@@ -653,7 +680,13 @@ extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
     const auto remove_txd_slot = reinterpret_cast<RemoveTxdSlotFunction>(TxdStoreRemoveTxdSlotAddress);
     remove_txd_slot(txd_pool_slot);
 
-    return custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) == 1 ? 1 : 0;
+    if (custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) != 1)
+    {
+        return 0;
+    }
+
+    AllocatedTxdSlotsByThisBackend[slot_index] = false;
+    return 1;
 }
 
 extern "C" std::int32_t custom_vehicle_windows_native_is_txd_slot_vacant(
