@@ -1,0 +1,808 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+
+#include <custom_vehicle_windows_native.hpp>
+#include <custom_vehicle_windows_txd_pool.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
+namespace
+{
+inline constexpr std::uintptr_t GtaSa10UsImageBase = 0x00400000u;
+inline constexpr std::uintptr_t CpoolsGetVehicleAddress = 0x0054FFF0u;
+inline constexpr std::uintptr_t TxdStoreAddTxdSlotAddress = 0x00731C80u;
+inline constexpr std::uintptr_t TxdStoreRemoveTxdSlotAddress = 0x00731CD0u;
+inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
+inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
+inline constexpr std::size_t EntityInfoOffset = 0x36u;
+inline constexpr std::uint8_t EntityTypeMask = 0x07u;
+inline constexpr std::uint8_t EntityTypeVehicle = 0x02u;
+
+struct EntityProbeLayout
+{
+    std::uint8_t reserved_before_model_index[EntityModelIndexOffset];
+    std::uint16_t model_index;
+    std::uint8_t reserved_before_entity_info[EntityInfoOffset - EntityModelIndexOffset - sizeof(std::uint16_t)];
+    std::uint8_t entity_info;
+};
+
+struct VehiclePoolLayout
+{
+    void* storage;
+    void* slot_states;
+    std::uint32_t capacity;
+    std::int32_t last_free_slot;
+    std::uint8_t owns_allocations;
+    std::uint8_t deal_with_no_memory;
+    std::uint8_t reserved[2];
+};
+
+struct TxdPoolLayout
+{
+    void* storage;
+    void* slot_states;
+    std::uint32_t capacity;
+    std::int32_t last_free_slot;
+    std::uint8_t owns_allocations;
+    std::uint8_t deal_with_no_memory;
+    std::uint8_t reserved[2];
+};
+
+struct TxdDefProbeLayout
+{
+    std::uint32_t rw_dictionary;
+    std::int16_t reference_count;
+    std::int16_t parent_index;
+    std::uint32_t name_hash;
+};
+
+struct StreamingInfoProbeLayout
+{
+    std::int16_t next_index;
+    std::int16_t previous_index;
+    std::int16_t next_index_on_cd;
+    std::uint8_t flags;
+    std::uint8_t image_id;
+    std::uint32_t cd_offset;
+    std::uint32_t cd_size;
+    std::uint8_t load_state;
+    std::uint8_t reserved[3];
+};
+
+inline constexpr std::uintptr_t TxdPoolPointerAddress = 0x00C8800Cu;
+inline constexpr std::uintptr_t StreamingInfoTableAddress = 0x008E4CC0u;
+inline constexpr std::uint32_t TxdPoolExpectedCapacity = 5000u;
+inline constexpr std::int32_t FirstTxdStreamingResourceId = 20000;
+inline constexpr std::int32_t TxdPoolSlotCount = 5000;
+inline constexpr std::int32_t StreamingInfoEntryCount = 26316;
+inline constexpr std::uint8_t PoolSlotEmptyMask = 0x80u;
+inline constexpr std::uint8_t StreamingLoadStateNotLoaded = 0u;
+
+struct BackendTxdSlotOwnership
+{
+    bool owned;
+    std::uint32_t name_hash;
+};
+
+// Accessed only by the verified game-thread allocator/rollback callbacks.
+std::array<BackendTxdSlotOwnership, TxdPoolSlotCount> AllocatedTxdSlotsByThisBackend {};
+
+static_assert(sizeof(TxdPoolLayout) == 0x14u);
+static_assert(offsetof(TxdPoolLayout, storage) == 0x00u);
+static_assert(offsetof(TxdPoolLayout, slot_states) == 0x04u);
+static_assert(offsetof(TxdPoolLayout, capacity) == 0x08u);
+static_assert(offsetof(TxdPoolLayout, last_free_slot) == 0x0Cu);
+static_assert(offsetof(TxdPoolLayout, owns_allocations) == 0x10u);
+static_assert(offsetof(TxdPoolLayout, deal_with_no_memory) == 0x11u);
+static_assert(sizeof(TxdDefProbeLayout) == 0x0Cu);
+static_assert(sizeof(StreamingInfoProbeLayout) == 0x14u);
+static_assert(FirstTxdStreamingResourceId + TxdPoolSlotCount <= StreamingInfoEntryCount);
+
+inline constexpr std::uint32_t MinimumVehiclePoolCapacity = 110u;
+inline constexpr std::uint32_t MaximumVehiclePoolCapacity = 4096u;
+
+static_assert(offsetof(VehiclePoolLayout, storage) == 0x00u);
+static_assert(offsetof(VehiclePoolLayout, slot_states) == 0x04u);
+static_assert(offsetof(VehiclePoolLayout, capacity) == 0x08u);
+static_assert(offsetof(VehiclePoolLayout, last_free_slot) == 0x0Cu);
+static_assert(offsetof(VehiclePoolLayout, owns_allocations) == 0x10u);
+static_assert(offsetof(VehiclePoolLayout, deal_with_no_memory) == 0x11u);
+static_assert(sizeof(VehiclePoolLayout) == 0x14u);
+
+static_assert(offsetof(EntityProbeLayout, model_index) == EntityModelIndexOffset);
+static_assert(offsetof(EntityProbeLayout, entity_info) == EntityInfoOffset);
+static_assert(sizeof(EntityProbeLayout) == 0x38u);
+static_assert(sizeof(void*) == 4u, "GTA SA 1.0 US requires a 32-bit process");
+
+bool isReadableProtection(DWORD protection) noexcept
+{
+    switch (protection & 0xFFu)
+    {
+        case PAGE_READONLY:
+        case PAGE_READWRITE:
+        case PAGE_WRITECOPY:
+        case PAGE_EXECUTE_READ:
+        case PAGE_EXECUTE_READWRITE:
+        case PAGE_EXECUTE_WRITECOPY:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool isCommittedReadableRange(const void* address, std::size_t size) noexcept
+{
+    if (address == nullptr || size == 0u)
+    {
+        return false;
+    }
+
+    const auto requested_start = reinterpret_cast<std::uintptr_t>(address);
+    if (size > std::numeric_limits<std::uintptr_t>::max() - requested_start)
+    {
+        return false;
+    }
+    const auto requested_end = requested_start + size;
+    auto cursor = requested_start;
+
+    // Walk each VirtualQuery region so a small object crossing a region boundary
+    // is accepted only when every byte remains committed and readable.
+    while (cursor < requested_end)
+    {
+        MEMORY_BASIC_INFORMATION memory_info {};
+        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &memory_info, sizeof(memory_info))
+            != sizeof(memory_info))
+        {
+            return false;
+        }
+
+        if (memory_info.State != MEM_COMMIT
+            || (memory_info.Protect & PAGE_GUARD) != 0u
+            || !isReadableProtection(memory_info.Protect))
+        {
+            return false;
+        }
+
+        const auto region_start = reinterpret_cast<std::uintptr_t>(memory_info.BaseAddress);
+        const auto region_size = static_cast<std::uintptr_t>(memory_info.RegionSize);
+        if (cursor < region_start
+            || region_size > std::numeric_limits<std::uintptr_t>::max() - region_start)
+        {
+            return false;
+        }
+
+        const auto region_end = region_start + region_size;
+        if (region_end <= cursor)
+        {
+            return false;
+        }
+
+        cursor = region_end < requested_end ? region_end : requested_end;
+    }
+
+    return true;
+}
+
+bool isWritableProtection(DWORD protection) noexcept
+{
+    switch (protection & 0xFFu)
+    {
+        case PAGE_READWRITE:
+        case PAGE_WRITECOPY:
+        case PAGE_EXECUTE_READWRITE:
+        case PAGE_EXECUTE_WRITECOPY:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool isCommittedWritableRange(const void* address, std::size_t size) noexcept
+{
+    if (address == nullptr || size == 0u)
+    {
+        return false;
+    }
+
+    const auto requested_start = reinterpret_cast<std::uintptr_t>(address);
+    if (size > std::numeric_limits<std::uintptr_t>::max() - requested_start)
+    {
+        return false;
+    }
+    const auto requested_end = requested_start + size;
+    auto cursor = requested_start;
+
+    while (cursor < requested_end)
+    {
+        MEMORY_BASIC_INFORMATION memory_info {};
+        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &memory_info, sizeof(memory_info))
+            != sizeof(memory_info))
+        {
+            return false;
+        }
+
+        if (memory_info.State != MEM_COMMIT
+            || (memory_info.Protect & PAGE_GUARD) != 0u
+            || !isWritableProtection(memory_info.Protect))
+        {
+            return false;
+        }
+
+        const auto region_start = reinterpret_cast<std::uintptr_t>(memory_info.BaseAddress);
+        const auto region_size = static_cast<std::uintptr_t>(memory_info.RegionSize);
+        if (cursor < region_start
+            || region_size > std::numeric_limits<std::uintptr_t>::max() - region_start)
+        {
+            return false;
+        }
+
+        const auto region_end = region_start + region_size;
+        if (region_end <= cursor)
+        {
+            return false;
+        }
+
+        cursor = region_end < requested_end ? region_end : requested_end;
+    }
+
+    return true;
+}
+
+bool isExecutableProtection(DWORD protection) noexcept
+{
+    switch (protection & 0xFFu)
+    {
+        case PAGE_EXECUTE:
+        case PAGE_EXECUTE_READ:
+        case PAGE_EXECUTE_READWRITE:
+        case PAGE_EXECUTE_WRITECOPY:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool isExecutableImageFunction(
+    const IMAGE_NT_HEADERS32& nt_headers,
+    const IMAGE_SECTION_HEADER* sections,
+    std::uint16_t section_count,
+    std::uintptr_t address) noexcept
+{
+    if (address < GtaSa10UsImageBase)
+    {
+        return false;
+    }
+
+    const auto function_rva = address - GtaSa10UsImageBase;
+    if (function_rva >= nt_headers.OptionalHeader.SizeOfImage)
+    {
+        return false;
+    }
+
+    bool function_in_executable_section = false;
+    for (std::uint16_t index = 0; index < section_count; ++index)
+    {
+        const auto& section = sections[index];
+        if ((section.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0u)
+        {
+            continue;
+        }
+
+        const auto section_start = static_cast<std::uint64_t>(section.VirtualAddress);
+        const auto section_size = static_cast<std::uint64_t>(
+            section.Misc.VirtualSize > section.SizeOfRawData
+                ? section.Misc.VirtualSize
+                : section.SizeOfRawData);
+        const auto section_end = section_start + section_size;
+        if (static_cast<std::uint64_t>(function_rva) >= section_start
+            && static_cast<std::uint64_t>(function_rva) < section_end)
+        {
+            function_in_executable_section = true;
+            break;
+        }
+    }
+
+    if (!function_in_executable_section)
+    {
+        return false;
+    }
+
+    MEMORY_BASIC_INFORMATION function_memory {};
+    const auto* function_address = reinterpret_cast<const void*>(address);
+    return VirtualQuery(function_address, &function_memory, sizeof(function_memory)) == sizeof(function_memory)
+        && function_memory.State == MEM_COMMIT
+        && (function_memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u
+        && isExecutableProtection(function_memory.Protect);
+}
+
+bool hasExpectedGtaExecutableImageLayout() noexcept
+{
+    // The SDK registers this callback only after its exact SHA-256 profile gate.
+    // This local check independently validates the expected PE32 layout and every
+    // native entry point used by the Windows x86 backend.
+    const auto module = GetModuleHandleW(nullptr);
+    if (module == nullptr
+        || reinterpret_cast<std::uintptr_t>(module) != GtaSa10UsImageBase
+        || !isCommittedReadableRange(module, sizeof(IMAGE_DOS_HEADER)))
+    {
+        return false;
+    }
+
+    const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
+    if (dos_header->e_magic != IMAGE_DOS_SIGNATURE
+        || dos_header->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))
+        || dos_header->e_lfanew > 0x00100000)
+    {
+        return false;
+    }
+
+    const auto nt_offset = static_cast<std::uintptr_t>(dos_header->e_lfanew);
+    const auto nt_address = GtaSa10UsImageBase + nt_offset;
+    if (!isCommittedReadableRange(
+            reinterpret_cast<const void*>(nt_address),
+            sizeof(IMAGE_NT_HEADERS32)))
+    {
+        return false;
+    }
+
+    const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS32*>(nt_address);
+    if (nt_headers->Signature != IMAGE_NT_SIGNATURE
+        || nt_headers->FileHeader.Machine != IMAGE_FILE_MACHINE_I386
+        || nt_headers->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC
+        || nt_headers->OptionalHeader.ImageBase != GtaSa10UsImageBase
+        || nt_headers->OptionalHeader.SizeOfImage == 0u)
+    {
+        return false;
+    }
+
+    const auto section_count = nt_headers->FileHeader.NumberOfSections;
+    const auto* first_section = IMAGE_FIRST_SECTION(nt_headers);
+    const auto section_bytes = static_cast<std::size_t>(section_count) * sizeof(IMAGE_SECTION_HEADER);
+    if (section_count == 0u
+        || !isCommittedReadableRange(first_section, section_bytes))
+    {
+        return false;
+    }
+
+    return isExecutableImageFunction(
+            *nt_headers, first_section, section_count, CpoolsGetVehicleAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreAddTxdSlotAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreRemoveTxdSlotAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, KeyGenGetUppercaseKeyAddress);
+}
+
+bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
+{
+    const auto* pool_pointer_address = reinterpret_cast<const void*>(TxdPoolPointerAddress);
+    if (!isCommittedReadableRange(pool_pointer_address, sizeof(void*)))
+    {
+        return false;
+    }
+
+    void* pool_address = nullptr;
+    std::memcpy(&pool_address, pool_pointer_address, sizeof(pool_address));
+    if (!isCommittedReadableRange(pool_address, sizeof(TxdPoolLayout)))
+    {
+        return false;
+    }
+
+    TxdPoolLayout pool {};
+    std::memcpy(&pool, pool_address, sizeof(pool));
+    if (pool.capacity != TxdPoolExpectedCapacity
+        || pool.last_free_slot < -1
+        || pool.last_free_slot >= static_cast<std::int32_t>(TxdPoolExpectedCapacity))
+    {
+        return false;
+    }
+
+    constexpr std::size_t TxdPoolStorageBytes =
+        static_cast<std::size_t>(TxdPoolExpectedCapacity) * sizeof(TxdDefProbeLayout);
+    if (!isCommittedWritableRange(pool.storage, TxdPoolStorageBytes)
+        || !isCommittedWritableRange(pool.slot_states, TxdPoolExpectedCapacity))
+    {
+        return false;
+    }
+
+    output = pool;
+    return true;
+}
+
+bool isTxdStreamingInfoInitialized(std::int32_t txd_pool_slot) noexcept
+{
+    if (txd_pool_slot < 0 || txd_pool_slot >= TxdPoolSlotCount)
+    {
+        return false;
+    }
+
+    const auto resource_id = FirstTxdStreamingResourceId + txd_pool_slot;
+    if (resource_id < 0 || resource_id >= StreamingInfoEntryCount)
+    {
+        return false;
+    }
+
+    const auto streaming_offset =
+        static_cast<std::size_t>(resource_id) * sizeof(StreamingInfoProbeLayout);
+    if (streaming_offset > std::numeric_limits<std::uintptr_t>::max() - StreamingInfoTableAddress)
+    {
+        return false;
+    }
+
+    const auto streaming_info_address =
+        reinterpret_cast<const void*>(StreamingInfoTableAddress + streaming_offset);
+    if (!isCommittedWritableRange(streaming_info_address, sizeof(StreamingInfoProbeLayout)))
+    {
+        return false;
+    }
+
+    StreamingInfoProbeLayout streaming_info {};
+    std::memcpy(&streaming_info, streaming_info_address, sizeof(streaming_info));
+    return streaming_info.next_index == -1
+        && streaming_info.previous_index == -1
+        && streaming_info.next_index_on_cd == -1
+        && streaming_info.flags == 0u
+        && streaming_info.image_id == 0u
+        && streaming_info.cd_offset == 0u
+        && streaming_info.cd_size == 0u
+        && streaming_info.load_state == StreamingLoadStateNotLoaded;
+}
+
+bool readTxdSlotDefinition(
+    const TxdPoolLayout& pool,
+    std::int32_t txd_pool_slot,
+    TxdDefProbeLayout& output) noexcept
+{
+    if (txd_pool_slot < 0 || txd_pool_slot >= static_cast<std::int32_t>(pool.capacity))
+    {
+        return false;
+    }
+
+    const auto storage_start = reinterpret_cast<std::uintptr_t>(pool.storage);
+    const auto slot_offset = static_cast<std::size_t>(txd_pool_slot) * sizeof(TxdDefProbeLayout);
+    if (slot_offset > std::numeric_limits<std::uintptr_t>::max() - storage_start)
+    {
+        return false;
+    }
+
+    const auto* slot_address = reinterpret_cast<const void*>(storage_start + slot_offset);
+    if (!isCommittedReadableRange(slot_address, sizeof(TxdDefProbeLayout)))
+    {
+        return false;
+    }
+
+    std::memcpy(&output, slot_address, sizeof(output));
+    return true;
+}
+
+std::int32_t findNextFreeTxdPoolSlot(const TxdPoolLayout& pool) noexcept
+{
+    const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
+    return custom_vehicle::gta_sa::detail::findTxdPoolFreeSlot(
+        static_cast<std::int32_t>(pool.capacity),
+        pool.last_free_slot,
+        [slot_states](std::int32_t index) noexcept {
+            return (slot_states[index] & PoolSlotEmptyMask) != 0u;
+        });
+}
+
+bool isAllocatedTxdSlotEmptyAndSafe(
+    const TxdPoolLayout& pool,
+    std::int32_t txd_pool_slot,
+    std::uint32_t expected_name_hash) noexcept
+{
+    if (txd_pool_slot < 0 || txd_pool_slot >= static_cast<std::int32_t>(pool.capacity))
+    {
+        return false;
+    }
+
+    const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
+    if ((slot_states[txd_pool_slot] & PoolSlotEmptyMask) != 0u)
+    {
+        return false;
+    }
+
+    TxdDefProbeLayout definition {};
+    return readTxdSlotDefinition(pool, txd_pool_slot, definition)
+        && definition.rw_dictionary == 0u
+        && definition.reference_count == 0
+        && definition.parent_index == -1
+        && definition.name_hash == expected_name_hash
+        && isTxdStreamingInfoInitialized(txd_pool_slot);
+}
+} // namespace
+
+extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t* output_model_id) noexcept
+{
+    if (output_model_id == nullptr || gta_vehicle_handle <= 0)
+    {
+        return -1;
+    }
+    *output_model_id = -1;
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    constexpr std::uintptr_t VehiclePoolPointerAddress = 0x00B74494u;
+    const auto* vehicle_pool_pointer = reinterpret_cast<const void*>(VehiclePoolPointerAddress);
+    if (!isCommittedReadableRange(vehicle_pool_pointer, sizeof(void*)))
+    {
+        return -2;
+    }
+
+    VehiclePoolLayout vehicle_pool {};
+    void* vehicle_pool_address = nullptr;
+    std::memcpy(&vehicle_pool_address, vehicle_pool_pointer, sizeof(vehicle_pool_address));
+    if (!isCommittedReadableRange(vehicle_pool_address, sizeof(vehicle_pool)))
+    {
+        return -2;
+    }
+    std::memcpy(&vehicle_pool, vehicle_pool_address, sizeof(vehicle_pool));
+    if (vehicle_pool.capacity < MinimumVehiclePoolCapacity
+        || vehicle_pool.capacity > MaximumVehiclePoolCapacity
+        || !isCommittedReadableRange(vehicle_pool.storage, 1u)
+        || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
+    {
+        return -2;
+    }
+
+    using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
+    const auto get_vehicle = reinterpret_cast<GetVehicleFunction>(CpoolsGetVehicleAddress);
+    void* vehicle = get_vehicle(gta_vehicle_handle);
+    if (!isCommittedReadableRange(vehicle, sizeof(EntityProbeLayout)))
+    {
+        return 0;
+    }
+
+    EntityProbeLayout snapshot {};
+    std::memcpy(&snapshot, vehicle, sizeof(snapshot));
+    if ((snapshot.entity_info & EntityTypeMask) != EntityTypeVehicle)
+    {
+        return 0;
+    }
+
+    *output_model_id = static_cast<std::int32_t>(snapshot.model_index);
+    return 1;
+}
+
+
+extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
+    std::int32_t custom_model_id,
+    std::int32_t* output_txd_pool_slot) noexcept
+{
+    if (output_txd_pool_slot == nullptr
+        || !isCommittedWritableRange(output_txd_pool_slot, sizeof(*output_txd_pool_slot))
+        || custom_model_id < 30001
+        || custom_model_id > 32767)
+    {
+        return -1;
+    }
+    *output_txd_pool_slot = -1;
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    TxdPoolLayout pool {};
+    if (!readValidatedTxdPool(pool))
+    {
+        return -2;
+    }
+
+    // CPool::New searches from m_LastFreeSlot (or zero), then wraps to zero.
+    // Predict that exact slot before invoking AddTxdSlot, whose New() result is
+    // dereferenced internally without a null check when the pool is full.
+    const auto candidate_slot = findNextFreeTxdPoolSlot(pool);
+    if (candidate_slot == -1)
+    {
+        return 0;
+    }
+    if (candidate_slot < 0
+        || AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(candidate_slot)].owned
+        || !isTxdStreamingInfoInitialized(candidate_slot))
+    {
+        return -2;
+    }
+
+    char txd_name[16] {};
+    const int name_length = std::snprintf(txd_name, sizeof(txd_name), "CV%05d", custom_model_id);
+    if (name_length <= 0 || static_cast<std::size_t>(name_length) >= sizeof(txd_name))
+    {
+        return -1;
+    }
+
+    using GetUppercaseKeyFunction = std::uint32_t (__cdecl*)(const char*);
+    const auto get_uppercase_key =
+        reinterpret_cast<GetUppercaseKeyFunction>(KeyGenGetUppercaseKeyAddress);
+    const auto expected_name_hash = get_uppercase_key(txd_name);
+
+    using AddTxdSlotFunction = std::int32_t (__cdecl*)(const char*);
+    const auto add_txd_slot = reinterpret_cast<AddTxdSlotFunction>(TxdStoreAddTxdSlotAddress);
+    const auto allocated_slot = add_txd_slot(txd_name);
+    if (allocated_slot < 0 || allocated_slot >= TxdPoolSlotCount)
+    {
+        return -3;
+    }
+
+    const auto allocated_slot_index = static_cast<std::size_t>(allocated_slot);
+    const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
+    TxdDefProbeLayout definition {};
+    if ((slot_states[allocated_slot] & PoolSlotEmptyMask) != 0u
+        || AllocatedTxdSlotsByThisBackend[allocated_slot_index].owned
+        || !readTxdSlotDefinition(pool, allocated_slot, definition)
+        || definition.rw_dictionary != 0u
+        || definition.reference_count != 0
+        || definition.parent_index != -1
+        || definition.name_hash != expected_name_hash
+        || !isTxdStreamingInfoInitialized(allocated_slot))
+    {
+        // Do not claim ownership of an unexpected or partially initialized entry.
+        return -3;
+    }
+
+    // The native uppercase key proves that this exact AddTxdSlot call created
+    // the returned TxdDef. Only now is rollback ownership recorded.
+    AllocatedTxdSlotsByThisBackend[allocated_slot_index] = BackendTxdSlotOwnership{
+        true,
+        expected_name_hash
+    };
+    if (allocated_slot != candidate_slot)
+    {
+        // The native allocator selected another slot after preflight. We have
+        // proven its identity by the unique name hash, so roll it back safely.
+        (void)custom_vehicle_windows_native_rollback_empty_txd_slot(allocated_slot);
+        return -3;
+    }
+
+    *output_txd_pool_slot = allocated_slot;
+    return 1;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
+    std::int32_t txd_pool_slot) noexcept
+{
+    if (txd_pool_slot < 0 || txd_pool_slot >= TxdPoolSlotCount)
+    {
+        return -1;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    const auto slot_index = static_cast<std::size_t>(txd_pool_slot);
+    const auto ownership = AllocatedTxdSlotsByThisBackend[slot_index];
+    if (!ownership.owned)
+    {
+        return 0;
+    }
+
+    // A later loaded-TXD teardown may already have removed the native pool
+    // entry after CStreaming::RemoveModel reset its CStreamingInfo record.
+    // In that case, confirm vacancy and clear only this backend's stale marker.
+    const auto initial_vacancy =
+        custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot);
+    if (initial_vacancy == 1)
+    {
+        AllocatedTxdSlotsByThisBackend[slot_index] = BackendTxdSlotOwnership{};
+        return 1;
+    }
+    if (initial_vacancy < 0)
+    {
+        return initial_vacancy;
+    }
+
+    TxdPoolLayout pool {};
+    if (!readValidatedTxdPool(pool)
+        || !isAllocatedTxdSlotEmptyAndSafe(pool, txd_pool_slot, ownership.name_hash))
+    {
+        return 0;
+    }
+
+    using RemoveTxdSlotFunction = void (__cdecl*)(std::int32_t);
+    const auto remove_txd_slot = reinterpret_cast<RemoveTxdSlotFunction>(TxdStoreRemoveTxdSlotAddress);
+    remove_txd_slot(txd_pool_slot);
+
+    if (custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) != 1)
+    {
+        return 0;
+    }
+
+    AllocatedTxdSlotsByThisBackend[slot_index] = BackendTxdSlotOwnership{};
+    return 1;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_is_txd_slot_vacant(
+    std::int32_t txd_pool_slot) noexcept
+{
+    if (txd_pool_slot < 0 || txd_pool_slot >= TxdPoolSlotCount)
+    {
+        return -1;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    const auto* pool_pointer_address = reinterpret_cast<const void*>(TxdPoolPointerAddress);
+    if (!isCommittedReadableRange(pool_pointer_address, sizeof(void*)))
+    {
+        return -2;
+    }
+
+    void* pool_address = nullptr;
+    std::memcpy(&pool_address, pool_pointer_address, sizeof(pool_address));
+    if (!isCommittedReadableRange(pool_address, sizeof(TxdPoolLayout)))
+    {
+        return -2;
+    }
+
+    TxdPoolLayout pool {};
+    std::memcpy(&pool, pool_address, sizeof(pool));
+    if (pool.capacity != TxdPoolExpectedCapacity)
+    {
+        return -2;
+    }
+
+    constexpr std::size_t TxdPoolStorageBytes =
+        static_cast<std::size_t>(TxdPoolExpectedCapacity) * sizeof(TxdDefProbeLayout);
+    if (!isCommittedWritableRange(pool.storage, TxdPoolStorageBytes)
+        || !isCommittedWritableRange(pool.slot_states, TxdPoolExpectedCapacity))
+    {
+        return -2;
+    }
+
+    const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
+    if ((slot_states[txd_pool_slot] & PoolSlotEmptyMask) == 0u)
+    {
+        return 0;
+    }
+
+    const auto resource_id = FirstTxdStreamingResourceId + txd_pool_slot;
+    if (resource_id < 0 || resource_id >= StreamingInfoEntryCount)
+    {
+        return -2;
+    }
+
+    const auto streaming_offset =
+        static_cast<std::size_t>(resource_id) * sizeof(StreamingInfoProbeLayout);
+    if (streaming_offset > std::numeric_limits<std::uintptr_t>::max() - StreamingInfoTableAddress)
+    {
+        return -2;
+    }
+
+    const auto streaming_info_address =
+        reinterpret_cast<const void*>(StreamingInfoTableAddress + streaming_offset);
+    if (!isCommittedWritableRange(streaming_info_address, sizeof(StreamingInfoProbeLayout)))
+    {
+        return -2;
+    }
+
+    StreamingInfoProbeLayout streaming_info {};
+    std::memcpy(&streaming_info, streaming_info_address, sizeof(streaming_info));
+    const bool streaming_entry_is_initialized =
+        streaming_info.next_index == -1
+        && streaming_info.previous_index == -1
+        && streaming_info.next_index_on_cd == -1
+        && streaming_info.flags == 0u
+        && streaming_info.image_id == 0u
+        && streaming_info.cd_offset == 0u
+        && streaming_info.cd_size == 0u
+        && streaming_info.load_state == StreamingLoadStateNotLoaded;
+
+    return streaming_entry_is_initialized ? 1 : 0;
+}
