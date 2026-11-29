@@ -78,6 +78,22 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
 	else()
 		target_compile_options(custom_vehicle_native_layout_check PRIVATE -Wall -Wextra -Wpedantic -Werror)
 	endif()
+
+	# Profile-gated read-only GTA SA 1.0 US vehicle handle resolver for the Windows x86 ASI.
+	add_library(custom_vehicle_windows_native STATIC
+		${CMAKE_CURRENT_SOURCE_DIR}/../Windows/src/native_vehicle_access.cpp
+	)
+	target_include_directories(custom_vehicle_windows_native
+		PUBLIC
+			${CMAKE_CURRENT_SOURCE_DIR}/../Windows/include
+	)
+	target_compile_features(custom_vehicle_windows_native PUBLIC cxx_std_17)
+	target_compile_definitions(custom_vehicle_windows_native PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+	if(MSVC)
+		target_compile_options(custom_vehicle_windows_native PRIVATE /W4 /WX)
+	else()
+		target_compile_options(custom_vehicle_windows_native PRIVATE -Wall -Wextra -Wpedantic -Werror)
+	endif()
 endif()
 
 if(ANDROID)
