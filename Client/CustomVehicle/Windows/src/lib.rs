@@ -210,6 +210,11 @@ unsafe extern "C" {
         base_model_id: *mut i32,
     ) -> i32;
 
+    fn custom_vehicle_windows_native_read_vehicle_model_id(
+        gta_vehicle_handle: i32,
+        output_model_id: *mut i32,
+    ) -> i32;
+
     fn custom_vehicle_pending_vehicle_queue_create() -> *mut CustomVehiclePendingVehicleQueue;
     fn custom_vehicle_pending_vehicle_queue_destroy(
         queue: *mut CustomVehiclePendingVehicleQueue,
@@ -309,6 +314,7 @@ struct BridgeContext {
     pending_vehicle_base_exists_on_game_thread: AtomicBool,
     pending_vehicle_id_on_game_thread: AtomicU32,
     pending_vehicle_gta_handle_on_game_thread: AtomicI32,
+    pending_vehicle_native_model_id_on_game_thread: AtomicI32,
     stopping: AtomicBool,
 }
 
@@ -327,6 +333,8 @@ impl BridgeContext {
         self.pending_vehicle_id_on_game_thread
             .store(0, Ordering::Release);
         self.pending_vehicle_gta_handle_on_game_thread
+            .store(-1, Ordering::Release);
+        self.pending_vehicle_native_model_id_on_game_thread
             .store(-1, Ordering::Release);
     }
 
@@ -487,15 +495,32 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
+        // The SDK handle is a GTA vehicle-pool reference, not an address.
+        // Resolve it through the pinned CPools::GetVehicle profile entry only
+        // after the SDK has confirmed the entity in this game-thread scope.
+        let mut native_model_id = -1;
+        let native_read = unsafe {
+            custom_vehicle_windows_native_read_vehicle_model_id(handle, &mut native_model_id)
+        };
+        if native_read != 1 {
+            context.clear_pending_vehicle_probe();
+            return;
+        }
+
+        // Mark the probe as valid only while the stock base model is still
+        // assigned. A stale stream-in or reused pool entry must not be swapped.
         context
             .pending_vehicle_base_exists_on_game_thread
-            .store(true, Ordering::Release);
+            .store(native_model_id == request.base_model_id, Ordering::Release);
         context
             .pending_vehicle_id_on_game_thread
             .store(u32::from(request.vehicle_id), Ordering::Release);
         context
             .pending_vehicle_gta_handle_on_game_thread
             .store(handle, Ordering::Release);
+        context
+            .pending_vehicle_native_model_id_on_game_thread
+            .store(native_model_id, Ordering::Release);
     }));
 }
 
@@ -623,6 +648,7 @@ fn initialize() {
         pending_vehicle_base_exists_on_game_thread: AtomicBool::new(false),
         pending_vehicle_id_on_game_thread: AtomicU32::new(0),
         pending_vehicle_gta_handle_on_game_thread: AtomicI32::new(-1),
+        pending_vehicle_native_model_id_on_game_thread: AtomicI32::new(-1),
         stopping: AtomicBool::new(false),
     });
 
@@ -1679,6 +1705,17 @@ pub extern "system" fn CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread(
         .context
         .as_ref()
         .map(|context| context.pending_vehicle_gta_handle_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(-1)
+}
+
+/// Returns the model ID currently assigned to the probed GTA vehicle, or -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleModelIdOnGameThread() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_native_model_id_on_game_thread.load(Ordering::Acquire))
         .unwrap_or(-1)
 }
 
