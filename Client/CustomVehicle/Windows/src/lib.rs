@@ -448,6 +448,223 @@ struct BridgeContext {
     stopping: AtomicBool,
 }
 
+unsafe extern "C" fn native_txd_slot_allocate_callback(
+    user_data: *mut c_void,
+    txd_pool_slot: *mut i32,
+) -> i32 {
+    if user_data.is_null() || txd_pool_slot.is_null() {
+        return 0;
+    }
+
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let callback_context =
+            &*user_data.cast::<NativeTxdSlotCallbackContext>();
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&callback_context.custom_model_id)
+        {
+            return 0;
+        }
+
+        // The native allocator is called only from the verified game-thread tick.
+        i32::from(
+            custom_vehicle_windows_native_allocate_txd_slot(
+                callback_context.custom_model_id,
+                txd_pool_slot,
+            ) == 1,
+        )
+    }))
+    .unwrap_or(0)
+}
+
+unsafe extern "C" fn native_txd_slot_rollback_callback(
+    _user_data: *mut c_void,
+    txd_pool_slot: i32,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let _ = custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot);
+    }));
+}
+
+unsafe extern "C" fn native_txd_slot_vacancy_callback(
+    _user_data: *mut c_void,
+    txd_pool_slot: i32,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot)
+    }))
+    .unwrap_or(0)
+}
+
+fn execute_txd_slot_operation(
+    context: &BridgeContext,
+    request: TxdSlotOperationRequest,
+) -> TxdSlotOperationResult {
+    let mut result = TxdSlotOperationResult {
+        kind: request.kind,
+        custom_model_id: request.custom_model_id,
+        status: -100,
+        txd_pool_slot: -1,
+        txd_resource_id: -1,
+    };
+
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if registry.is_null() {
+        return result;
+    }
+
+    match request.kind {
+        TxdSlotOperationKind::Allocate => {
+            let mut callback_context = NativeTxdSlotCallbackContext {
+                custom_model_id: request.custom_model_id,
+            };
+            let mut txd_pool_slot = -1;
+            let mut txd_resource_id = -1;
+            result.status = unsafe {
+                custom_vehicle_native_txd_slot_registry_reserve(
+                    registry,
+                    request.custom_model_id,
+                    Some(native_txd_slot_allocate_callback),
+                    Some(native_txd_slot_rollback_callback),
+                    (&mut callback_context as *mut NativeTxdSlotCallbackContext).cast(),
+                    &mut txd_pool_slot,
+                    &mut txd_resource_id,
+                )
+            };
+
+            if result.status == 1 || result.status == 2 {
+                result.txd_pool_slot = txd_pool_slot;
+                result.txd_resource_id = txd_resource_id;
+            }
+        }
+        TxdSlotOperationKind::Release => {
+            let mut txd_pool_slot = -1;
+            let mut txd_resource_id = -1;
+            if unsafe {
+                custom_vehicle_native_txd_slot_registry_find(
+                    registry,
+                    request.custom_model_id,
+                    &mut txd_pool_slot,
+                    &mut txd_resource_id,
+                )
+            } != 1
+            {
+                result.status = 0;
+                return result;
+            }
+
+            if unsafe {
+                custom_vehicle_native_txd_slot_registry_retire(
+                    registry,
+                    request.custom_model_id,
+                )
+            } != 1
+            {
+                result.status = 0;
+                return result;
+            }
+
+            // A previously completed rollback may already have freed the native
+            // entry while the portable registry still awaits its vacancy check.
+            let mut native_vacant = unsafe {
+                custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot)
+            };
+            if native_vacant != 1 {
+                let _ = unsafe {
+                    custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot)
+                };
+                native_vacant = unsafe {
+                    custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot)
+                };
+            }
+
+            if native_vacant != 1 {
+                // The TXD still has a dictionary/reference or streaming state.
+                // Keep the mapping retired so the caller can retry after teardown.
+                result.status = -3;
+                result.txd_pool_slot = txd_pool_slot;
+                result.txd_resource_id = txd_resource_id;
+                return result;
+            }
+
+            result.status = unsafe {
+                custom_vehicle_native_txd_slot_registry_release(
+                    registry,
+                    request.custom_model_id,
+                    txd_pool_slot,
+                    Some(native_txd_slot_vacancy_callback),
+                    ptr::null_mut(),
+                )
+            };
+            result.txd_pool_slot = txd_pool_slot;
+            result.txd_resource_id = txd_resource_id;
+        }
+    }
+
+    result
+}
+
+fn process_pending_txd_slot_operation(context: &BridgeContext) {
+    let request = {
+        let mut operations = context
+            .txd_slot_operations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        operations.take()
+    };
+    let Some(request) = request else {
+        return;
+    };
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        execute_txd_slot_operation(context, request)
+    }))
+    .unwrap_or(TxdSlotOperationResult {
+        kind: request.kind,
+        custom_model_id: request.custom_model_id,
+        status: -100,
+        txd_pool_slot: -1,
+        txd_resource_id: -1,
+    });
+
+    context
+        .txd_slot_operations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .complete(result);
+}
+
+fn destroy_empty_txd_slot_registry(context: &BridgeContext) -> bool {
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if registry.is_null() {
+        return true;
+    }
+
+    if unsafe { custom_vehicle_native_txd_slot_registry_size(registry) } != 0 {
+        return false;
+    }
+
+    if unsafe { custom_vehicle_native_txd_slot_registry_destroy(registry) } != 1 {
+        return false;
+    }
+
+    context.txd_slot_registry.store(ptr::null_mut(), Ordering::Release);
+    true
+}
+
+fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
+    let operations = context
+        .txd_slot_operations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if operations.has_pending_work() {
+        return false;
+    }
+
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    registry.is_null()
+        || unsafe { custom_vehicle_native_txd_slot_registry_size(registry) } == 0
+}
+
 impl BridgeContext {
     fn adapter(&self) -> *mut CustomVehicleAdapter {
         self.adapter.load(Ordering::Acquire)
