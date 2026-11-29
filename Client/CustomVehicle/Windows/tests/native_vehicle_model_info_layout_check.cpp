@@ -69,6 +69,7 @@ constexpr auto makeVehicleModelInfoFixture() noexcept
     model.clump_model_info.base.vtable = custom_vehicle::gta_sa::VehicleModelInfoVTableAddress;
     model.clump_model_info.base.reference_count = 23;
     model.clump_model_info.base.texture_dictionary_index = 17;
+    model.clump_model_info.base.two_d_effect_count = 7;
     model.clump_model_info.base.two_d_effect_index = 42;
     model.clump_model_info.base.object_info_index = 43;
     model.clump_model_info.base.renderware_object = 0x12345678;
@@ -87,7 +88,9 @@ constexpr auto PreparedVehicleModelInfo = makePreparedVehicleModelInfo();
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.vtable == custom_vehicle::gta_sa::VehicleModelInfoVTableAddress);
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.reference_count == 0);
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.texture_dictionary_index == 123);
+static_assert(PreparedVehicleModelInfo.clump_model_info.base.two_d_effect_count == 0);
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.two_d_effect_index == -1);
+static_assert(BaseVehicleModelInfo.clump_model_info.base.two_d_effect_count == 7);
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.object_info_index == -1);
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.renderware_object == 0);
 static_assert(PreparedVehicleModelInfo.vehicle_structure == nullptr);
