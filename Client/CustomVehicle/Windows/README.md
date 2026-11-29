@@ -449,6 +449,33 @@ The compile-only header now asserts the exact 0x14-byte streaming record, the
 These values remain evidence for the exact GTA SA 1.0 US profile only and are
 not used for runtime memory access until executable identity and native
 operations are separately validated.
+
+### Read-only TXD slot preflight
+
+The Windows x86 adapter now exposes a deferred diagnostic probe for a candidate
+TXD pool slot. Call `CustomVehicleWindows_RequestTxdPoolSlotProbe(slot)` from
+a non-game thread with a slot in `0-4999`. The export only queues one request;
+it rejects the request if the exact-profile game-thread callback is unavailable
+or another probe is already pending. The native read-only helper runs from the
+next verified game-thread callback and never calls `AddTxdSlot`, `AllocateAt`,
+`LoadTxd`, or writes to GTA memory.
+
+Read the result using `CustomVehicleWindows_TxdPoolSlotProbeResult()`:
+
+- `1`: the CPool slot's `bEmpty` bit is set and the corresponding
+  `CStreamingInfo` entry at resource ID `20000 + slot` is fully initialized
+  (`next/prev/next-in-IMG=-1`, flags/image/offset/size zero, state
+  `NOT_LOADED`).
+- `0`: the slot is occupied or the streaming entry is not fully reset.
+- `-1`: no result is available yet or the adapter is inactive.
+- `-2`: native profile, pool header, backing arrays, or streaming table range
+  failed validation.
+
+Only one request can be pending at a time. This is a vacancy diagnostic for the
+exact GTA SA 1.0 US x86 profile, not a TXD allocator or loader. A result of 1
+permits a future allocator to consider the slot; it does not reserve it. The
+allocator must re-check vacancy immediately before allocation and roll back
+transactionally if any subsequent precondition fails.
 - `CClientDFF::GetLoadedClump` requests the model and then passes the vehicle
   model-info ID into `CRenderWareSA::ReadDFF`, enabling embedded vehicle
   collision loading. Before `RpClumpStreamRead`, `ReadDFF` clears any prior
