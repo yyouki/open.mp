@@ -1,9 +1,9 @@
 //! Windows x86 SA-MP network/download adapter.
 //!
-//! Native GTA model registration and vehicle mutation remain disabled. When the
-//! exact GTA profile is available, this plugin registers an observation-only game
-//! tick, negotiates the extension, downloads verified DFF/TXD assets, and exposes
-//! copied model metadata for the next native-rendering milestone.
+//! Native vehicle model registration, clump attachment, and vehicle swapping remain
+//! disabled. The exact GTA SA 1.0 US x86 profile can queue guarded TXD pool slot
+//! reservations/releases on the verified game thread; this does not load TXD/DFF
+//! assets or enable custom vehicle rendering.
 
 #[cfg(not(all(windows, target_arch = "x86")))]
 compile_error!("custom-vehicle-windows supports only 32-bit Windows x86 targets");
@@ -466,12 +466,15 @@ unsafe extern "C" fn native_txd_slot_allocate_callback(
         }
 
         // The native allocator is called only from the verified game-thread tick.
-        i32::from(
-            custom_vehicle_windows_native_allocate_txd_slot(
-                callback_context.custom_model_id,
-                txd_pool_slot,
-            ) == 1,
-        )
+        if custom_vehicle_windows_native_allocate_txd_slot(
+            callback_context.custom_model_id,
+            txd_pool_slot,
+        ) == 1
+        {
+            1
+        } else {
+            0
+        }
     }))
     .unwrap_or(0)
 }
@@ -2177,6 +2180,147 @@ pub extern "system" fn CustomVehicleWindows_TxdPoolSlotProbeResult() -> i32 {
         .as_ref()
         .map(|context| context.txd_pool_slot_probe_result.load(Ordering::Acquire))
         .unwrap_or(-1)
+}
+
+/// Queue one native TXD slot reservation for the next verified game-thread tick.
+/// Returns 1 when queued, 0 when busy/unavailable, or -1 for an invalid model ID.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_RequestTxdSlotAllocation(
+    custom_model_id: i32,
+) -> i32 {
+    if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+        .contains(&custom_model_id)
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if state.shutting_down {
+        return 0;
+    }
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    if context.stopping.load(Ordering::Acquire)
+        || !context.native_tick_registered.load(Ordering::Acquire)
+        || context.txd_slot_registry.load(Ordering::Acquire).is_null()
+    {
+        return 0;
+    }
+
+    let mut operations = context
+        .txd_slot_operations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if operations.enqueue(TxdSlotOperationRequest {
+        kind: TxdSlotOperationKind::Allocate,
+        custom_model_id,
+    })
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Queue retirement/release of a TXD slot previously reserved for this model.
+/// The native release succeeds only after its dictionary and streaming record
+/// are fully vacant. Returns 1 when queued, 0 when busy/unavailable, or -1 invalid.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_RequestTxdSlotRelease(
+    custom_model_id: i32,
+) -> i32 {
+    if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+        .contains(&custom_model_id)
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if state.shutting_down {
+        return 0;
+    }
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    if context.stopping.load(Ordering::Acquire)
+        || !context.native_tick_registered.load(Ordering::Acquire)
+        || context.txd_slot_registry.load(Ordering::Acquire).is_null()
+    {
+        return 0;
+    }
+
+    let mut operations = context
+        .txd_slot_operations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if operations.enqueue(TxdSlotOperationRequest {
+        kind: TxdSlotOperationKind::Release,
+        custom_model_id,
+    })
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Read the last completed TXD operation. Returns 1 with all outputs written,
+/// 0 while there is no completed result, or -1 for null output pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CustomVehicleWindows_TxdSlotOperationResult(
+    operation_kind: *mut i32,
+    custom_model_id: *mut i32,
+    status: *mut i32,
+    txd_pool_slot: *mut i32,
+    txd_resource_id: *mut i32,
+) -> i32 {
+    if operation_kind.is_null()
+        || custom_model_id.is_null()
+        || status.is_null()
+        || txd_pool_slot.is_null()
+        || txd_resource_id.is_null()
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    let operations = context
+        .txd_slot_operations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Some(result) = operations.result else {
+        return 0;
+    };
+
+    unsafe {
+        *operation_kind = match result.kind {
+            TxdSlotOperationKind::Allocate => 1,
+            TxdSlotOperationKind::Release => 2,
+        };
+        *custom_model_id = result.custom_model_id;
+        *status = result.status;
+        *txd_pool_slot = result.txd_pool_slot;
+        *txd_resource_id = result.txd_resource_id;
+    }
+    1
+}
+
+/// Number of currently reserved native TXD pool slots in the portable registry.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_TxdSlotRegistrySize() -> usize {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if registry.is_null() {
+        return 0;
+    }
+    unsafe { custom_vehicle_native_txd_slot_registry_size(registry) }
 }
 
 #[unsafe(no_mangle)]
