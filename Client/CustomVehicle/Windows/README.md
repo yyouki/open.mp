@@ -168,6 +168,8 @@ not be called from `DllMain`, a network callback, or the game thread.
 
 ## Native vehicle backend status
 
+For the pinned GTA SA 1.0 US native entry points, RenderWare/TXD loading sequence, collision ownership rules, vehicle-structure pool constraints, and outstanding vehicle-swap blocker, see [NATIVE_BACKEND_AUDIT.md](NATIVE_BACKEND_AUDIT.md).
+
 The Windows adapter now exposes a native-facing C header at
 `Windows/include/custom_vehicle_windows.h`. Its RPC-164 decoder returns the
 validated vehicle state and distinguishes stock vehicles, custom vehicles with
