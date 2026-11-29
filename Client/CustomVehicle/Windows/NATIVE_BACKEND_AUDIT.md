@@ -146,6 +146,44 @@ and any parent reference acquired by the loaded TXD; never release the pool
 slot while either remains active or streaming has not reached the verified
 empty state.
 
+### Direct-memory TXD loading must synchronize CStreamingInfo
+
+The pinned `CStreaming::RemoveModel` implementation returns immediately when
+the resource's `CStreamingInfo` load state is `LOADSTATE_NOT_LOADED`. It calls
+`CTxdStore::RemoveTxd` for TXD resources only when the entry is marked
+`LOADSTATE_LOADED` (or is in the relevant finishing path).
+
+`CTxdStore::LoadTxd(index, stream)` reads the RenderWare dictionary but does
+not set the streaming record's load state. A direct-memory loader that leaves
+the record at `NOT_LOADED` can therefore leak the dictionary: when the final
+`CTxdStore::RemoveRef` reaches zero, it requests `CStreaming::RemoveModel`,
+but that function returns before calling `CTxdStore::RemoveTxd`. The
+dictionary and its parent reference can remain alive.
+
+The native loader must treat this TXD as an explicitly loaded in-memory resource:
+
+1. Initialize the resource's `CStreamingInfo` with `CStreamingInfo::Init()`
+   semantics: list links `-1`, flags 0, image ID/offset/size 0, state
+   `NOT_LOADED`.
+2. Parse the TXD from the validated memory stream. Do not publish the model
+   while parsing or partial cleanup is still in progress.
+3. After successful dictionary creation, mark the matching TXD resource entry
+   `LOADSTATE_LOADED` with `m_CDSize=0`. This is not an IMG/archive entry.
+4. Hold an explicit loader reference while the model-info clone and attached
+   clump acquire their own TXD references.
+5. Release the loader reference only after model-info/clump references have
+   been established. When the final reference is later removed,
+   `CStreaming::RemoveModel` sees `LOADED`, calls `CTxdStore::RemoveTxd`,
+   releases the TXD parent reference, and returns the resource to
+   `NOT_LOADED`.
+6. Only after the dictionary is null, parent references are balanced, and the
+   streaming entry is reinitialized may the TXD pool slot be freed.
+
+Do not call `CTxdStore::RemoveTxd` manually and then later trigger the same
+streaming removal path while a parent reference is still recorded; that can
+double-release the parent. One idempotent teardown path must own dictionary
+destruction and reference release.
+
 The `custom_vehicle_native_txd_slot_registry` contract requires the allocator
 to preflight `CTxdPool::GetNoOfFreeSpaces()` before calling
 `CTxdStore::AddTxdSlot`. This matters because the GTA pool's allocation path
