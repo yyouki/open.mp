@@ -310,11 +310,14 @@ that the returned slot matches the predicted candidate and that the resulting
 entry has a null dictionary, zero references, and no parent.
 
 `custom_vehicle_windows_native_rollback_empty_txd_slot(slot)` is deliberately
-narrow: it refuses any entry with a dictionary, nonzero references, a parent,
-or a non-reset streaming record. It calls `RemoveTxdSlot` only for an entry
-that passes all those checks, then re-runs the vacancy probe. This is suitable
-for an allocation rejected before any TXD load/reference is attached; it is
-not a replacement for loaded-TXD teardown through `CStreaming::RemoveModel`.
+narrow: it also requires a backend-owned allocation marker, so an arbitrary
+foreign empty TXD slot cannot be removed through this helper. It refuses any
+entry with a dictionary, nonzero references, a parent, or a non-reset streaming
+record. It calls `RemoveTxdSlot` only for an entry that passes all those checks,
+then re-runs the vacancy probe before clearing the ownership marker. This is
+suitable for an allocation rejected before any TXD load/reference is attached;
+it is not a replacement for loaded-TXD teardown through
+`CStreaming::RemoveModel`.
 
 These two native functions are not yet called by the Rust adapter or the
 portable TXD registry. No public reserve API or renderer is enabled by this
