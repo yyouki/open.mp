@@ -46,7 +46,8 @@ int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_PendingVehicleModelIdOn
 
 /*
  * Queue a read-only TXD pool/streaming-record vacancy probe for a later
- * verified game-thread callback. Returns 1 when queued, 0 when unavailable,
+ * verified game-thread callback. Call from a non-game thread. Returns 1 when
+ * queued, 0 when unavailable,
  * already pending, or the slot is outside [0, 4999].
  */
 int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_RequestTxdPoolSlotProbe(int32_t txd_pool_slot);
