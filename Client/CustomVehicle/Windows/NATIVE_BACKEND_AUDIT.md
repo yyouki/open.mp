@@ -307,9 +307,12 @@ the `CPools::GetVehicle`, `CTxdStore::AddTxdSlot`,
 Before mutation it validates the complete TXD pool header, 5,000-entry storage
 and slot-state arrays, cursor range, the first slot selected by the pinned
 `CPool::FindFreeSlot()` scan, and that slot's initialized streaming record.
-It then calls `AddTxdSlot` with a deterministic per-model name and verifies
-that the returned slot matches the predicted candidate and that the resulting
-entry has a null dictionary, zero references, and no parent.
+It then calls `AddTxdSlot` with a deterministic per-model name, computes
+that name's uppercase key through the pinned `CKeyGen::GetUppercaseKey` entry,
+and verifies the returned entry has the expected hash, a null dictionary, zero
+references, no parent, and a reset streaming record. If the returned slot
+differs from the preflight candidate, the backend records this proven ownership
+and attempts the narrow empty-slot rollback before returning failure.
 
 `custom_vehicle_windows_native_rollback_empty_txd_slot(slot)` is deliberately
 narrow: it also requires a backend-owned allocation marker, so an arbitrary
