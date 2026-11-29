@@ -248,7 +248,9 @@ The native `CTxdStore::AddTxdSlot` entry (`0x731C80`) uses the GTA
 `CPool::New()` path. The pinned `CPool::New()` first finds a free slot using
 `m_LastFreeSlot` and the slot-state bitmap, then marks it occupied, increments
 its 7-bit generation reference, fills the storage, and returns the new
-`TxdDef`. The Windows x86 backend now includes a guarded allocation primitive
+`TxdDef`. The pinned `AddTxdSlot` implementation then returns
+`CTxdPool::GetIndex(txd)`, which is the allocated slot index, not the name hash.
+The Windows x86 backend now includes a guarded allocation primitive
 that reproduces the exact `FindFreeSlot()` scan order, validates the cursor and
 full pool arrays, and confirms the paired `CStreamingInfo` entry is initialized
 before calling `AddTxdSlot` on the same verified game-thread callback. It
