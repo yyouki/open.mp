@@ -18,6 +18,7 @@ inline constexpr std::uintptr_t GtaSa10UsImageBase = 0x00400000u;
 inline constexpr std::uintptr_t CpoolsGetVehicleAddress = 0x0054FFF0u;
 inline constexpr std::uintptr_t TxdStoreAddTxdSlotAddress = 0x00731C80u;
 inline constexpr std::uintptr_t TxdStoreRemoveTxdSlotAddress = 0x00731CD0u;
+inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
 inline constexpr std::uint8_t EntityTypeMask = 0x07u;
@@ -368,7 +369,9 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, TxdStoreAddTxdSlotAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, TxdStoreRemoveTxdSlotAddress);
+            *nt_headers, first_section, section_count, TxdStoreRemoveTxdSlotAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, KeyGenGetUppercaseKeyAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -612,40 +615,42 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
         return -1;
     }
 
+    using GetUppercaseKeyFunction = std::uint32_t (__cdecl*)(const char*);
+    const auto get_uppercase_key =
+        reinterpret_cast<GetUppercaseKeyFunction>(KeyGenGetUppercaseKeyAddress);
+    const auto expected_name_hash = get_uppercase_key(txd_name);
+
     using AddTxdSlotFunction = std::int32_t (__cdecl*)(const char*);
     const auto add_txd_slot = reinterpret_cast<AddTxdSlotFunction>(TxdStoreAddTxdSlotAddress);
     const auto allocated_slot = add_txd_slot(txd_name);
-    if (allocated_slot != candidate_slot)
-    {
-        // A different slot means the pool changed between preflight and New().
-        // Do not guess ownership or free an entry that may belong to another mod.
-        return -3;
-    }
-
     if (allocated_slot < 0 || allocated_slot >= TxdPoolSlotCount)
     {
         return -3;
     }
 
+    const auto allocated_slot_index = static_cast<std::size_t>(allocated_slot);
     const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
     TxdDefProbeLayout definition {};
     if ((slot_states[allocated_slot] & PoolSlotEmptyMask) != 0u
-        || AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(allocated_slot)]
+        || AllocatedTxdSlotsByThisBackend[allocated_slot_index]
         || !readTxdSlotDefinition(pool, allocated_slot, definition)
         || definition.rw_dictionary != 0u
         || definition.reference_count != 0
         || definition.parent_index != -1
+        || definition.name_hash != expected_name_hash
         || !isTxdStreamingInfoInitialized(allocated_slot))
     {
         // Do not claim ownership of an unexpected or partially initialized entry.
         return -3;
     }
 
-    AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(allocated_slot)] = true;
+    // The native uppercase key proves that this exact AddTxdSlot call created
+    // the returned TxdDef. Only now is rollback ownership recorded.
+    AllocatedTxdSlotsByThisBackend[allocated_slot_index] = true;
     if (allocated_slot != candidate_slot)
     {
-        // AddTxdSlot did allocate this slot, but it did not match our preflight.
-        // Roll back only after recording ownership and rechecking empty-state invariants.
+        // The native allocator selected another slot after preflight. We have
+        // proven its identity by the unique name hash, so roll it back safely.
         (void)custom_vehicle_windows_native_rollback_empty_txd_slot(allocated_slot);
         return -3;
     }
