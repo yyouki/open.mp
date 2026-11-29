@@ -342,6 +342,14 @@ fn is_valid_txd_pool_slot(slot: i32) -> bool {
     (0..5000).contains(&slot)
 }
 
+fn normalize_native_txd_slot_vacancy(status: i32) -> i32 {
+    if status == 1 {
+        1
+    } else {
+        0
+    }
+}
+
 fn has_native_game_state(version: SampClientSdkClientVersion) -> bool {
     matches!(
         version,
@@ -495,11 +503,9 @@ unsafe extern "C" fn native_txd_slot_vacancy_callback(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         // The portable C++ registry treats any nonzero callback value as vacant.
         // Normalize native status codes so only an exact success can release a slot.
-        if custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) == 1 {
-            1
-        } else {
-            0
-        }
+        normalize_native_txd_slot_vacancy(
+            custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot),
+        )
     }))
     .unwrap_or(0)
 }
@@ -2527,7 +2533,7 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
-        TxdSlotOperationKind, TxdSlotOperationRequest, TxdSlotOperationResult,
+        normalize_native_txd_slot_vacancy, TxdSlotOperationKind, TxdSlotOperationRequest, TxdSlotOperationResult,
         TxdSlotOperationState, custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
@@ -2633,6 +2639,15 @@ mod tests {
         ] {
             assert!(super::supports_network_version(version));
         }
+    }
+
+    #[test]
+    fn native_txd_vacancy_callback_accepts_only_exact_success() {
+        assert_eq!(normalize_native_txd_slot_vacancy(1), 1);
+        assert_eq!(normalize_native_txd_slot_vacancy(0), 0);
+        assert_eq!(normalize_native_txd_slot_vacancy(-1), 0);
+        assert_eq!(normalize_native_txd_slot_vacancy(-2), 0);
+        assert_eq!(normalize_native_txd_slot_vacancy(2), 0);
     }
 
     #[test]
