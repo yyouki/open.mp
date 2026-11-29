@@ -1,0 +1,479 @@
+# GTA SA 1.0 US native backend audit
+
+**Status:** research checkpoint; no native game memory is read or written by this document.  
+**Target profile:** 32-bit GTA: San Andreas 1.0 US, image base `0x00400000`, SHA-256
+`a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`.  
+**Evidence revisions:** `gta-reversed/gta-reversed` commit
+`85bce0be4bd3229eb5ef445d3a7ac2e611a994f4`; `multitheftauto/mtasa-blue`
+commit `05c79aa03a324070f595f03fb584fbcd0ed86534`.
+
+This file records native entry points and lifetime rules found while preparing
+the Windows x86 backend. These addresses are **not portable** to other GTA
+executables, SA-MP revisions, architectures, or Android. A runtime implementation
+must repeat the executable-profile gate before every native subsystem is enabled.
+Unknown profiles must fail closed.
+
+## Current integration boundary
+
+The current ASI handles capability negotiation, asset downloads, integrity
+validation, RPC 164/165 interception, and the copied handoff queue. The optional
+game-thread callback currently verifies that the corresponding GTA entity
+exists; it does not pop the queue, allocate a native model, parse RenderWare
+assets, attach a clump, or mutate a vehicle.
+
+The pinned `modkit-sdk` service supplies a callback-scoped game-thread token,
+`SampPoolService::vehicle_handle`, and `GtaSaService::entity_exists`. The
+vehicle handle is a GTA pool reference, not a pointer. The pinned SDK's pool
+adapter computes it through GTA's `CPools::GetVehicleRef` entry
+(`0x54FFC0`) after resolving the SA-MP pool entry. The matching GTA accessor
+`CPools::GetVehicle(handle)` is at `0x54FFF0`; the audited implementation
+returns `ms_pVehiclePool->GetAtRef(handle)`.
+
+This means a separate host-service extension is not inherently required for
+the Windows x86 profile: a profile-gated wrapper can resolve the handle to a
+`CVehicle*` inside the callback-scoped game-thread window. It must still check
+`entity_exists` first, call `CPools::GetVehicle` only on that game thread,
+and validate the returned pointer, entity type, model ID, and vtable before
+using it. Never cast the integer handle directly to a pointer, and never use a
+handle after a pool-remap or entity-existence check has failed.
+
+The pinned `CEntity` layout places `m_nModelIndex` at offset `0x22`; MTA's
+matching interface also records entity type at offset `0x36` (vehicle type
+value 2). The vtable contains the virtual `SetModelIndex` override. Vehicles
+such as `CAutomobile` override this method to perform additional setup, so
+the backend must dispatch through the live object's verified vtable slot,
+not call the base `CEntity::SetModelIndex` address unconditionally.
+
+## Verified model-info facts
+
+For the pinned executable:
+
+| Item | Value | Evidence |
+| --- | ---: | --- |
+| Model-info pointer table | `0x00A9B0C8`, 20,000 entries | `CModelInfo::ms_modelInfoPtrs` |
+| Streaming-info table | `0x008E4CC0`, 26,316 entries | `CStreaming::ms_aInfoForModel` |
+| `CStreamingInfo` size | `0x14` | pinned layout |
+| `CVehicleModelInfo` size | `0x308` | pinned layout |
+| Vehicle visual-structure pointer | model-info offset `0x5C` | `CVehicleModelInfo` layout |
+| `CVehicleStructure` size | `0x314` | pinned layout |
+| Initial `CVehicleStructure` pool capacity | 50 | `SetupCommonData` |
+| `CVehicleStructure::m_pInfoPool` pointer storage | `0x00B4E680` | `VehicleModelInfo.h` |
+| `CTxdPool` pointer storage used by MTA | `0x00C8800C` | `CTxdPoolSA.cpp` |
+| `CTxdPool` capacity | 5,000 | project layout / MTA pool adapter |
+| GTA vehicle-pool pointer storage | `0x00B74494` | `CPools::ms_pVehiclePool` |
+| Initial GTA vehicle-pool capacity | 110 | `CPools::Initialise` |
+| `CPools::GetVehicle(handle)` | `0x0054FFF0` | `Pools.cpp` |
+| `CPools::GetVehicleRef(vehicle)` | `0x0054FFC0` | `Pools.cpp` |
+
+The `CVehiclePool` derives directly from `CPool<CVehicle, CHeli>`, so the
+pool header uses the pinned x86 `CPool` layout: storage pointer at `0x00`,
+one-byte slot-state array pointer at `0x04`, capacity at `0x08`, last-free
+index at `0x0C`, ownership byte at `0x10`, and no-memory policy byte at
+`0x11`; the header is `0x14` bytes. The native read-only vehicle probe checks
+this header and the full slot-state array before calling `CPools::GetVehicle`.
+The stock capacity is 110; the probe accepts bounded larger pools to allow
+well-behaved pool expansion while rejecting implausible capacities.
+
+The project already encodes the model-info and streaming-info layouts in
+`Windows/include/gta_sa_vehicle_model_info_layout.hpp`. The table addresses
+must still be checked against the live module range before dereferencing them.
+
+### Model-info allocation
+
+The MTA reference implementation uses a heap-owned
+`CVehicleModelInfoSAInterface`, copies the complete `0x308` interface from a
+compatible stock vehicle, then resets ownership-sensitive fields before
+publishing the pointer in the model-info table. It does not append to the
+fixed-size `CStore<CVehicleModelInfo>`.
+
+For this project, the preparation helper already resets the reference count,
+RW object, vehicle visual-structure pointer, 2D-effect state, and required
+sentinels. It also clears `bDoWeOwnTheColModel` while retaining the source
+collision-model pointer. This is intentional: the collision pointer is shared,
+so the clone must not independently free it.
+
+A native allocator must perform the following as one transaction:
+
+1. Confirm the executable profile, slot range, source model ID (400-611), source
+   model-info pointer, source vtable, and target table entry.
+2. Retain the base model using `CBaseModelInfo::AddRef` before publishing the
+   shallow clone. On this profile, the audited function entry is `0x4C4BA0`.
+   `AddRef` increments both the model reference and its TXD reference.
+3. Allocate the full typed `CVehicleModelInfo` interface, copy the compatible
+   source interface, run the pure clone-preparation helper, and assign the
+   custom TXD pool index.
+4. Publish the pointer only after all pre-publication checks have succeeded.
+   Roll back the heap allocation and base reference if publication fails.
+5. Retain explicit ownership metadata outside the GTA structure: source model
+   ID, source reference held, custom TXD slot, clone pointer, loaded clump, and
+   the completed lifecycle stage.
+
+The source-model reference is released with `CBaseModelInfo::RemoveRef`
+(`0x4C4BB0`) only after the clone has been fully detached and destroyed.
+Do not infer ownership from the pointer value or the clone's current flags.
+
+## TXD loading and ownership
+
+The audited GTA functions are:
+
+| Operation | Entry point |
+| --- | ---: |
+| `CTxdStore::AddTxdSlot` | `0x731C80` |
+| `CTxdStore::RemoveTxdSlot` | `0x731CD0` |
+| `CTxdStore::AddRef` | `0x731A00` |
+| `CTxdStore::RemoveRef` | `0x731A30` |
+| `CTxdStore::LoadTxd(index, RwStream*)` | `0x731DD0` |
+| `CTxdStore::RemoveTxd` | `0x731E90` |
+| `CTxdStore::SetCurrentTxd` | `0x7319C0` |
+
+`CTxdStore::LoadTxd(index, stream)` validates the TXD chunk, reads the
+RenderWare dictionary, assigns it to the allocated pool entry, and establishes
+the TXD parent relationship. It is suitable for the project's verified TXD byte
+buffer; it is not the same thing as writing an entry into the model-info table.
+
+The pinned `TxdDef` record is exactly `0x0C` bytes: RenderWare dictionary
+pointer at `0x00`, signed 16-bit reference count at `0x04`, signed 16-bit
+parent slot at `0x06`, and 32-bit name hash at `0x08`. The GTA `CPool<TxdDef>`
+header uses the same x86 `0x14)-byte CPool layout recorded above.
+
+`LoadTxd` calls `SetupTxdParent` after a successful read. When a parent exists,
+that call links the dictionaries and increments the parent's reference count.
+During removal, `CTxdStore::RemoveTxd` destroys the dictionary, removes that
+parent reference, and nulls the dictionary pointer. `CTxdStore::RemoveRef`
+decrements the count and requests streaming removal when it reaches zero or
+below. Native cleanup must track both the custom slot's own reference count
+and any parent reference acquired by the loaded TXD; never release the pool
+slot while either remains active or streaming has not reached the verified
+empty state.
+
+### Direct-memory TXD loading must synchronize CStreamingInfo
+
+The pinned `CStreaming::RemoveModel` implementation returns immediately when
+the resource's `CStreamingInfo` load state is `LOADSTATE_NOT_LOADED`. It calls
+`CTxdStore::RemoveTxd` for TXD resources only when the entry is marked
+`LOADSTATE_LOADED` (or is in the relevant finishing path).
+
+`CTxdStore::LoadTxd(index, stream)` reads the RenderWare dictionary but does
+not set the streaming record's load state. A direct-memory loader that leaves
+the record at `NOT_LOADED` can therefore leak the dictionary: when the final
+`CTxdStore::RemoveRef` reaches zero, it requests `CStreaming::RemoveModel`,
+but that function returns before calling `CTxdStore::RemoveTxd`. The
+dictionary and its parent reference can remain alive.
+
+The native loader must treat this TXD as an explicitly loaded in-memory resource:
+
+1. Initialize the resource's `CStreamingInfo` with `CStreamingInfo::Init()`
+   semantics: list links `-1`, flags 0, image ID/offset/size 0, state
+   `NOT_LOADED`.
+2. Parse the TXD from the validated memory stream. Do not publish the model
+   while parsing or partial cleanup is still in progress.
+3. After successful dictionary creation, mark the matching TXD resource entry
+   `LOADSTATE_LOADED` with `m_CDSize=0`. This is not an IMG/archive entry.
+4. Hold an explicit loader reference while the model-info clone and attached
+   clump acquire their own TXD references.
+5. Release the loader reference only after model-info/clump references have
+   been established. When the final reference is later removed,
+   `CStreaming::RemoveModel` sees `LOADED`, calls `CTxdStore::RemoveTxd`,
+   releases the TXD parent reference, and returns the resource to
+   `NOT_LOADED`.
+6. Only after the dictionary is null, parent references are balanced, and the
+   streaming entry is reinitialized may the TXD pool slot be freed.
+
+Do not call `CTxdStore::RemoveTxd` manually and then later trigger the same
+streaming removal path while a parent reference is still recorded; that can
+double-release the parent. One idempotent teardown path must own dictionary
+destruction and reference release.
+
+The `custom_vehicle_native_txd_slot_registry` contract requires the allocator
+to preflight `CTxdPool::GetNoOfFreeSpaces()` before calling
+`CTxdStore::AddTxdSlot`. This matters because the GTA pool's allocation path
+must not be treated as an ordinary fallible heap allocation. The allocated
+`CTxdPool` slot and the project's streaming resource ID
+`20000 + txd_pool_slot` are different namespaces.
+
+TXD lifecycle requirements:
+
+- Allocate one real `CTxdPool` slot on the verified game thread.
+- Load the TXD from a validated in-memory RenderWare stream.
+- Set the custom model-info's TXD index to that pool slot.
+- Balance the model-info and clump TXD references.
+- On retirement, remove the loaded dictionary and references before releasing
+  the pool slot.
+- Confirm both pool vacancy and an empty corresponding `CStreamingInfo`
+  record before returning the slot to the registry.
+
+Do not free a TXD slot merely because a dictionary pointer is null. The
+streaming record and pending requests must also be reset.
+
+## TXD pool interface layout and safe slot allocation
+
+The pinned MTA GTA SA 1.0 US wrapper exposes the TXD pool pointer at
+`0x00C8800C`. The interface used by MTA is a 20-byte x86 structure:
+
+| Offset | Field | Type |
+| ---: | --- | --- |
+| `0x00` | `m_pObjects` | pointer to TXD pool object storage |
+| `0x04` | `m_byteMap` | pointer to one-byte slot-state entries |
+| `0x08` | `m_nSize` | signed 32-bit slot capacity |
+| `0x0C` | `m_nFirstFree` | signed 32-bit allocation cursor |
+| `0x10` | `m_bOwnsAllocations` | byte |
+| `0x11` | `field_11` | byte |
+
+The slot-state byte is a bitfield: generation/ID occupies the lower seven
+bits and `bEmpty` occupies the high bit. A TXD object is 12 bytes:
+
+| Offset | Field | Type |
+| ---: | --- | --- |
+| `0x00` | `rwTexDictonary` | pointer |
+| `0x04` | `usUsagesCount` | unsigned 16-bit |
+| `0x06` | `usParentIndex` | unsigned 16-bit |
+| `0x08` | `hash` | unsigned 32-bit |
+
+This layout is design evidence from the pinned MTA revision, not an invitation
+to blindly cast native pool memory. A Windows accessor must verify the exact
+GTA profile, readable/writable ranges for the pool object and every selected
+slot, positive bounded `m_nSize`, non-null object/state arrays, and the
+computed slot offset/stride before reading or writing.
+
+### Critical allocation rule
+
+The MTA `CPoolSAInterface::AllocateAt(index)` implementation does **not**
+validate the index, does not check `bEmpty`, and does not confirm the pool arrays
+are initialized before it writes. It computes the object pointer from
+`m_pObjects + index * stride`, zero-assigns the object, marks the slot occupied,
+and adjusts the generation byte. Calling it with an untrusted, out-of-range,
+or already occupied index can corrupt memory or overwrite a live dictionary.
+
+The native `CTxdStore::AddTxdSlot` entry (`0x731C80`) uses the GTA
+`CPool::New()` path. The pinned `CPool::New()` first finds a free slot using
+`m_LastFreeSlot` and the slot-state bitmap, then marks it occupied, increments
+its 7-bit generation reference, fills the storage, and returns the new
+`TxdDef`. A future allocator can safely predict the selected slot only by
+reproducing the exact `FindFreeSlot()` scan order, validating the cursor and
+bitmap, checking that candidate's `CStreamingInfo` is initialized, and then
+calling `AddTxdSlot` on the same game-thread turn. It must verify the returned
+slot is the predicted slot before publishing the mapping. A mismatch must be
+rolled back before any TXD stream or reference is attached.
+
+The native `CTxdStore::RemoveTxdSlot` entry (`0x731CD0`) is **not** the full
+TXD teardown path. It destroys `m_pRwDictionary` if non-null and deletes the
+pool entry, but it does not release `m_wParentIndex` or reset the associated
+`CStreamingInfo`. The correct active-TXD teardown is to release all model,
+clump, and loader references; let the final `CTxdStore::RemoveRef` invoke
+`CStreaming::RemoveModel` while the TXD resource is marked `LOADED`; verify
+that `CTxdStore::RemoveTxd` has nulled the dictionary and balanced the parent
+reference; verify the streaming record has returned to its initialized
+`NOT_LOADED` state; and only then call `RemoveTxdSlot` to free the CPool entry.
+Never call `RemoveTxdSlot` first on a loaded TXD and assume it will perform
+parent-reference or streaming cleanup.
+
+The MTA wrapper first invokes this helper only after its caller has selected a
+free slot. Our native allocator must go further and perform all checks itself:
+
+1. Run only on the verified game thread and only after the strict native
+   executable gate has passed.
+2. Validate the pool pointer and the full 20-byte pool-header range.
+3. Read and bound `m_nSize` (expected TXD pool capacity is 5,000); validate
+   `m_pObjects` and `m_byteMap` across their complete required ranges.
+4. Select the desired slot from the registry, then require
+   `0 <= slot < m_nSize` and the corresponding `bEmpty` bit to be set.
+5. Validate the full 12-byte object range using the correct object stride
+   before creating a slot. Do not trust a computed pointer until the range check
+   succeeds.
+6. Only then allocate the requested exact slot and initialize every field:
+   null RenderWare dictionary, zero usages, parent `-1`, and deterministic
+   uppercase name hash.
+7. On teardown, call the corresponding TXD removal semantics, release the pool
+   slot only after streaming has cleared the dictionary and references, and
+   verify both `bEmpty` and the reset TXD streaming record before registry reuse.
+
+The pool has a `GetFreeSlot()` helper, but it is only safe after its pool object
+and map pointers have been validated. It selects a currently empty slot; it does
+not itself allocate it. The actual `AllocateAt` remains unsafe to call before
+the independent index/occupancy/range checks above.
+
+MTA's source also confirms the field initialization pattern in
+[`CTxdPoolSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTxdPoolSA.cpp)
+and the interface layout in
+[`CPoolSAInterface.h`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CPoolSAInterface.h)
+and
+[`CTextureDictonarySA.h`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTextureDictonarySA.h).
+The pool's address and layout must not be assumed for another executable,
+platform, or architecture.
+
+## DFF parsing, collision, and clump attachment
+
+The pinned MTA implementation demonstrates reading a DFF from a memory buffer:
+
+1. Set the model's current TXD before parsing, because the DFF reader resolves
+   material textures while it creates the clump.
+2. Open an RW memory stream and require the DFF chunk ID `0x10`.
+3. Read the clump with `RpClumpStreamRead` and close the stream on every path.
+4. For vehicles with embedded collision data, establish the GTA collision
+   plugin's current-model context and the common-vehicle-TXD state before
+   parsing; restore both contexts on success and failure.
+
+The corresponding TXD chunk is `0x16`. The MTA reference
+[`CRenderWareSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CRenderWareSA.cpp)
+shows the buffer-backed TXD and DFF stream path. The project must implement
+buffer ownership so the memory remains valid until the synchronous RW stream
+reader returns.
+
+### Pinned RenderWare memory-stream entry points
+
+The pinned MTA GTA SA 1.0 US implementation records these RenderWare function
+entries and signatures:
+
+| Operation | Address | x86 signature |
+| --- | ---: | --- |
+| `RwStreamOpen` | `0x007ECEF0` | `RwStream* __cdecl(RwStreamType, RwStreamMode, const void*)` |
+| `RwStreamClose` | `0x007ECE20` | `int __cdecl(RwStream*, void*)` |
+| `RwStreamFindChunk` | `0x007ED2D0` | `int __cdecl(RwStream*, uint32, uint32*, uint32*)` |
+| `RpClumpStreamRead` | `0x0074B420` | `RpClump* __cdecl(RwStream*)` |
+| `RpClumpDestroy` | `0x0074A310` | `int __cdecl(RpClump*)` |
+| `RwTexDictionaryGtaStreamRead` | `0x00730FC0` | `RwTexDictionary* __cdecl(RwStream*)` |
+| `RwTexDictionaryDestroy` | `0x007F36A0` | `int __cdecl(RwTexDictionary*)` |
+| `RpPrtStdGlobalDataSetStreamEmbedded` | `0x0041B350` | `void __cdecl(void*)` |
+
+The pinned RenderWare stream enums are `STREAM_TYPE_BUFFER=3` and
+`STREAM_MODE_READ=1`. The `RwBuffer` passed to `RwStreamOpen` is two
+32-bit fields (`void* ptr`, `uint32 size`), exactly 8 bytes. The project
+must reject empty or larger-than-`UINT32_MAX` asset buffers before narrowing
+the byte length into this field.
+
+For a TXD, prefer the native `CTxdStore::LoadTxd(index, stream)` entry
+(`0x731DD0`) rather than calling `RwTexDictionaryGtaStreamRead` directly.
+It validates the TXD chunk, creates the dictionary, and applies the TXD parent
+relationship. The memory stream must still be closed after success or failure.
+
+For a DFF, set the model's custom TXD as current before opening/parsing the
+clump. Require chunk ID `0x10`, call `RpClumpStreamRead`, and close the
+stream on every path. The corresponding TXD chunk is `0x16`. These are
+profile-specific native entry points; they must be called only on the verified
+GTA SA 1.0 US game thread with the RenderWare runtime initialized.
+
+### Embedded collision is a separate ownership milestone
+
+The DFF collision plugin's stream reader obtains its target model through
+`CCollisionPlugin::ms_currentModel` and installs a newly read collision model
+on that target. The MTA vehicle DFF path first removes the existing collision
+model before parsing. That exact sequence cannot be copied blindly here:
+our shallow clone initially shares the base model's collision pointer and has
+the collision-ownership flag cleared.
+
+Until an independent collision allocation/ownership path is implemented and
+tested, the first renderer milestone should either:
+
+- accept only DFFs without embedded collision chunks and retain the compatible
+  base vehicle collision; or
+- add a distinct owned collision-model stage, with a verified rollback path
+  that never destroys the source model's collision.
+
+Do not enable arbitrary embedded collision replacement merely by setting the
+clone's ownership bit. The pointer, ownership flag, source reference, and
+collision teardown must change together.
+
+### Vehicle visual-structure pool
+
+The pinned GTA code defines `CVehicleModelInfo::SetClump` at `0x4C95C0`.
+Its implementation allocates a new `CVehicleStructure`, invokes
+`CClumpModelInfo::SetClump`, then applies vehicle render callbacks, frame IDs,
+and render pipelines. `CVehicleStructure::operator new` delegates to
+`m_pInfoPool->New()`; its delete operator returns the entry to that pool.
+
+The pool pointer is stored at `0xB4E680` and is initialized with capacity 50.
+The attachment callback must read the pool pointer, confirm it is valid for the
+active profile, and check free capacity before calling `SetClump`. If the pool
+is full, it must return the lifecycle controller's retryable
+`CUSTOM_VEHICLE_NATIVE_ATTACH_CALLBACK_PENDING` result. It must not call
+`SetClump` speculatively and hope that allocation succeeds.
+
+This capacity is independent of the 20,000-entry model-info pointer table.
+The first implementation should keep the number of simultaneously attached
+custom vehicle model-info clumps bounded; pool expansion is not required and
+must not be attempted without a separate allocator audit.
+
+### Clump teardown
+
+The pinned `CVehicleModelInfo::DeleteRwObject` entry is `0x4C9890`. It deletes
+the model's `CVehicleStructure`, clears the visual-structure pointer, and calls
+the clump-model cleanup. That base cleanup destroys the clump, clears the RW
+pointer, releases the model's TXD and animation-block references, and deletes
+collision only when the model owns it.
+
+The destroy callback must be idempotent and stage-aware. It must not free the
+heap-owned interface until native clump/visual-structure teardown is complete.
+After that, it must clear the model-info pointer table entry, reset the
+streaming-info entry, release the TXD slot after its references are balanced,
+release the retained source-model reference, and finally free the typed clone.
+A failed or partial cleanup must leave the model slot retired and unavailable
+for reuse.
+
+## Vehicle entity model swap is still blocked
+
+The pinned code exposes these functions:
+
+| Operation | Entry point |
+| --- | ---: |
+| `CEntity::SetModelIndex` | `0x532AE0` |
+| `CVehicle::SetModelIndex` | `0x6D6A40` |
+
+These addresses prove that a model-index setter exists, but they do not make
+calling the base function on an arbitrary vehicle safe. Vehicle subclasses
+such as automobiles and bikes may override model-index setup and perform
+additional node/vehicle initialization. A correct swap must use the live
+entity's verified virtual dispatch (or a verified type-specific call), not
+blindly call `CEntity::SetModelIndex` on every vehicle.
+
+Before changing a spawned vehicle, the native consumer must:
+
+- resolve the current SA-MP vehicle ID to the current GTA entity;
+- verify the entity still exists and still represents the queued base model;
+- prove the handle/pool mapping has not been reused since the RPC was queued;
+- verify the custom model is fully active, including its attached clump;
+- perform the model change using the correct vehicle subclass dispatch;
+- bind the SA-MP pool ID to the custom model using the generation-tagged lease;
+- release the lease only after the native entity has completed teardown.
+
+The SDK service maps a SA-MP pool ID to a GTA handle and confirms
+existence. The Windows x86 native accessor can use the verified
+`CPools::GetVehicle(handle)` function to resolve the live pointer inside the
+game-thread callback. Reading the current model index and invoking the correct
+vehicle-subclass virtual setter remain part of the native accessor implementation;
+the handle itself must never be treated as a pointer.
+
+## Implementation sequence
+
+Keep this backend inside `Client/CustomVehicle/Windows`; do not restructure the
+rest of open.mp.
+
+1. **Profile and memory guards:** validate the exact GTA image identity, module
+   bounds, all required table ranges, source vtable, pool pointers, and hook
+   signatures. Add read-only tests where possible. No mutation on failed checks.
+2. **TXD slot service:** implement preflight, slot allocation, stream-backed TXD
+   load, reference accounting, and complete slot rollback.
+3. **Model-info clone service:** implement typed heap allocation, base-model
+   reference pinning, collision ownership rules, table publication, and
+   rollback-safe teardown.
+4. **DFF/clump service:** preload verified bytes off-thread; parse RW streams only
+   on the game thread; add explicit collision policy; preflight the 50-entry
+   vehicle-structure pool; attach through the vehicle-specific `SetClump`.
+5. **Vehicle access/swap:** add a verified raw-entity access path or a typed host
+   service, validate subclass dispatch and current model, then integrate the
+   existing pending queue and generation-safe bindings.
+6. **Runtime validation:** test load, repeated stream-in, stream-out, model
+   replacement, client disconnect, asset failure, pool exhaustion, stale
+   vehicle IDs, and cleanup. Compile success alone does not complete this step.
+
+## Compatibility boundary
+
+This audit covers only the strict GTA SA 1.0 US native executable profile. The
+currently built Windows ASI network layer recognizes a small set of legacy
+SA-MP client revisions, but that does not widen the native profile. No support
+claim is made here for other GTA executables, 0.3.DL native model hooks,
+distinct open.mp client binaries, Windows x64, Linux, macOS, or Android.
+
+Android requires a separate native backend for the actual Android GTA
+multiplayer client and its RenderWare/AML environment. The existing JNI
+libraries compiling for four ABIs proves only that the portable bridge builds;
+it does not provide a usable Android game-thread hook or native vehicle loader.
