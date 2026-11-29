@@ -42,7 +42,7 @@ struct TxdPoolLayout
     void* storage;
     void* slot_states;
     std::uint32_t capacity;
-    std::int32_t first_free_slot;
+    std::int32_t last_free_slot;
     std::uint8_t owns_allocations;
     std::uint8_t deal_with_no_memory;
     std::uint8_t reserved[2];
@@ -82,7 +82,7 @@ static_assert(sizeof(TxdPoolLayout) == 0x14u);
 static_assert(offsetof(TxdPoolLayout, storage) == 0x00u);
 static_assert(offsetof(TxdPoolLayout, slot_states) == 0x04u);
 static_assert(offsetof(TxdPoolLayout, capacity) == 0x08u);
-static_assert(offsetof(TxdPoolLayout, first_free_slot) == 0x0Cu);
+static_assert(offsetof(TxdPoolLayout, last_free_slot) == 0x0Cu);
 static_assert(offsetof(TxdPoolLayout, owns_allocations) == 0x10u);
 static_assert(offsetof(TxdPoolLayout, deal_with_no_memory) == 0x11u);
 static_assert(sizeof(TxdDefProbeLayout) == 0x0Cu);
