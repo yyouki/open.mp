@@ -24,6 +24,17 @@ std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     std::int32_t gta_vehicle_handle,
     std::int32_t* output_model_id) noexcept;
 
+/*
+ * Read-only preflight for one CTxdPool slot and its CStreamingInfo resource.
+ * Must be called only from the verified Windows x86 GTA game-thread callback.
+ *
+ * Returns 1 when both the TXD pool slot and its streaming resource are fully
+ * vacant/initialized; 0 when occupied or the streaming record is stale;
+ * -1 for an invalid slot; -2 for an unrecognized or unsafe native layout.
+ */
+std::int32_t custom_vehicle_windows_native_is_txd_slot_vacant(
+    std::int32_t txd_pool_slot) noexcept;
+
 #ifdef __cplusplus
 }
 #endif
