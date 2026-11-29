@@ -27,7 +27,8 @@ extern "C" {
 #define CUSTOM_VEHICLE_WINDOWS_STATUS_CUSTOM_PENDING 2
 
 /* Stop callbacks/workers before unloading the ASI. Must not run in DllMain,
- * a network callback, or the game thread. Returns non-zero on success.
+ * a network callback, or the game thread. Returns 0 while a TXD operation is
+ * queued/processing or the TXD registry still owns slots; release them and retry.
  */
 int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_Shutdown(void);
 
