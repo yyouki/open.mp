@@ -1,6 +1,7 @@
 #include <custom_vehicle_windows_txd_pool.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace
