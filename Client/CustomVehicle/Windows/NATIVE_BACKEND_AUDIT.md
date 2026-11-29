@@ -296,6 +296,39 @@ shows the buffer-backed TXD and DFF stream path. The project must implement
 buffer ownership so the memory remains valid until the synchronous RW stream
 reader returns.
 
+### Pinned RenderWare memory-stream entry points
+
+The pinned MTA GTA SA 1.0 US implementation records these RenderWare function
+entries and signatures:
+
+| Operation | Address | x86 signature |
+| --- | ---: | --- |
+| `RwStreamOpen` | `0x007ECEF0` | `RwStream* __cdecl(RwStreamType, RwStreamMode, const void*)` |
+| `RwStreamClose` | `0x007ECE20` | `int __cdecl(RwStream*, void*)` |
+| `RwStreamFindChunk` | `0x007ED2D0` | `int __cdecl(RwStream*, uint32, uint32*, uint32*)` |
+| `RpClumpStreamRead` | `0x0074B420` | `RpClump* __cdecl(RwStream*)` |
+| `RpClumpDestroy` | `0x0074A310` | `int __cdecl(RpClump*)` |
+| `RwTexDictionaryGtaStreamRead` | `0x00730FC0` | `RwTexDictionary* __cdecl(RwStream*)` |
+| `RwTexDictionaryDestroy` | `0x007F36A0` | `int __cdecl(RwTexDictionary*)` |
+| `RpPrtStdGlobalDataSetStreamEmbedded` | `0x0041B350` | `void __cdecl(void*)` |
+
+The pinned RenderWare stream enums are `STREAM_TYPE_BUFFER=3` and
+`STREAM_MODE_READ=1`. The `RwBuffer` passed to `RwStreamOpen` is two
+32-bit fields (`void* ptr`, `uint32 size`), exactly 8 bytes. The project
+must reject empty or larger-than-`UINT32_MAX` asset buffers before narrowing
+the byte length into this field.
+
+For a TXD, prefer the native `CTxdStore::LoadTxd(index, stream)` entry
+(`0x731DD0`) rather than calling `RwTexDictionaryGtaStreamRead` directly.
+It validates the TXD chunk, creates the dictionary, and applies the TXD parent
+relationship. The memory stream must still be closed after success or failure.
+
+For a DFF, set the model's custom TXD as current before opening/parsing the
+clump. Require chunk ID `0x10`, call `RpClumpStreamRead`, and close the
+stream on every path. The corresponding TXD chunk is `0x16`. These are
+profile-specific native entry points; they must be called only on the verified
+GTA SA 1.0 US game thread with the RenderWare runtime initialized.
+
 ### Embedded collision is a separate ownership milestone
 
 The DFF collision plugin's stream reader obtains its target model through
