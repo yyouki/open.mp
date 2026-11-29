@@ -44,6 +44,22 @@ int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_PendingVehicleGtaHandle
 /* Current native GTA model ID for the probed vehicle, or -1 when unavailable. */
 int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_PendingVehicleModelIdOnGameThread(void);
 
+/*
+ * Queue a read-only TXD pool/streaming-record vacancy probe for a later
+ * verified game-thread callback. Returns 1 when queued, 0 when unavailable,
+ * already pending, or the slot is outside [0, 4999].
+ */
+int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_RequestTxdPoolSlotProbe(int32_t txd_pool_slot);
+
+/*
+ * Last TXD slot probe result:
+ *   1 = pool slot and corresponding streaming record are initialized/vacant.
+ *   0 = pool slot occupied or streaming record not fully reset.
+ *  -1 = no result yet / no active adapter.
+ *  -2 = native profile or pool memory layout failed validation.
+ */
+int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdPoolSlotProbeResult(void);
+
 /* Returns the number of custom model records currently held by the adapter. */
 size_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_ModelCount(void);
 
