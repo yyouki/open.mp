@@ -54,30 +54,50 @@ bool isCommittedReadableRange(const void* address, std::size_t size) noexcept
         return false;
     }
 
-    MEMORY_BASIC_INFORMATION memory_info {};
-    if (VirtualQuery(address, &memory_info, sizeof(memory_info)) != sizeof(memory_info))
-    {
-        return false;
-    }
-
-    if (memory_info.State != MEM_COMMIT
-        || (memory_info.Protect & PAGE_GUARD) != 0u
-        || !isReadableProtection(memory_info.Protect))
-    {
-        return false;
-    }
-
-    const auto region_start = reinterpret_cast<std::uintptr_t>(memory_info.BaseAddress);
     const auto requested_start = reinterpret_cast<std::uintptr_t>(address);
-    const auto region_size = static_cast<std::uintptr_t>(memory_info.RegionSize);
-    if (requested_start < region_start || region_size > std::numeric_limits<std::uintptr_t>::max() - region_start)
+    if (size > std::numeric_limits<std::uintptr_t>::max() - requested_start)
     {
         return false;
     }
+    const auto requested_end = requested_start + size;
+    auto cursor = requested_start;
 
-    const auto region_end = region_start + region_size;
-    return requested_start <= region_end
-        && size <= region_end - requested_start;
+    // Walk each VirtualQuery region so a small object crossing a region boundary
+    // is accepted only when every byte remains committed and readable.
+    while (cursor < requested_end)
+    {
+        MEMORY_BASIC_INFORMATION memory_info {};
+        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &memory_info, sizeof(memory_info))
+            != sizeof(memory_info))
+        {
+            return false;
+        }
+
+        if (memory_info.State != MEM_COMMIT
+            || (memory_info.Protect & PAGE_GUARD) != 0u
+            || !isReadableProtection(memory_info.Protect))
+        {
+            return false;
+        }
+
+        const auto region_start = reinterpret_cast<std::uintptr_t>(memory_info.BaseAddress);
+        const auto region_size = static_cast<std::uintptr_t>(memory_info.RegionSize);
+        if (cursor < region_start
+            || region_size > std::numeric_limits<std::uintptr_t>::max() - region_start)
+        {
+            return false;
+        }
+
+        const auto region_end = region_start + region_size;
+        if (region_end <= cursor)
+        {
+            return false;
+        }
+
+        cursor = region_end < requested_end ? region_end : requested_end;
+    }
+
+    return true;
 }
 
 bool isExecutableProtection(DWORD protection) noexcept
@@ -194,6 +214,19 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     *output_model_id = -1;
 
     if (!hasVerifiedGtaExecutableImage())
+    {
+        return -2;
+    }
+
+    constexpr std::uintptr_t VehiclePoolPointerAddress = 0x00B74494u;
+    void* vehicle_pool = nullptr;
+    const auto* vehicle_pool_pointer = reinterpret_cast<const void*>(VehiclePoolPointerAddress);
+    if (!isCommittedReadableRange(vehicle_pool_pointer, sizeof(vehicle_pool)))
+    {
+        return -2;
+    }
+    std::memcpy(&vehicle_pool, vehicle_pool_pointer, sizeof(vehicle_pool));
+    if (!isCommittedReadableRange(vehicle_pool, sizeof(void*)))
     {
         return -2;
     }
