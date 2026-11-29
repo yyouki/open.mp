@@ -194,12 +194,16 @@ GTA executable profile before using any game structure or function.
 
 `prepareVehicleModelInfoClone()` is a pure preparation helper for a copied
 `0x308` vehicle interface. It accepts only the pinned GTA SA 1.0 US vehicle
-vtable and a TXD pool slot in `0-4999`; on success it resets the reference
-count, RW-object pointer, visual-structure pointer, and the two `0xFFFF`
-sentinel fields used by the audited MTA clone path. It preserves compatible
-vehicle properties. It performs no allocation, native method call, model-table
-registration, or game-memory write. A future runtime allocator must separately
-verify executable identity, the source vehicle record, and the target slot.
+vtable and a TXD pool slot in `0-4999`. It resets the reference count, 2D-effect
+count/index, object-info sentinel, RW-object pointer, and visual-structure
+pointer. It also clears `bDoWeOwnTheColModel` while retaining the base
+collision-model pointer: native code must pin the source model for the full
+lifetime of the clone and release that reference only after clone teardown.
+This prevents the clone from freeing collision data that belongs to the base
+model. The helper preserves compatible vehicle properties and performs no
+allocation, native method call, model-table registration, or game-memory write.
+A future runtime allocator must separately verify executable identity, the
+source vehicle record, and the target slot.
 
 The shared core now also contains `VehicleModelSlotRegistry` and a stable C ABI
 for it in `Shared/include/custom_vehicle/bridge.h`. The registry maps a server
