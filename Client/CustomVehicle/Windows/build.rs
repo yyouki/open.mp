@@ -47,6 +47,7 @@ fn main() {
         .expect("CUSTOM_VEHICLE_CORE_LIB_DIR must point to the CMake Release output directory");
     println!("cargo:rustc-link-search=native={lib_dir}");
     println!("cargo:rustc-link-lib=static=custom_vehicle_protocol");
+    println!("cargo:rustc-link-lib=static=custom_vehicle_windows_native");
     println!("cargo:rerun-if-env-changed=CUSTOM_VEHICLE_CORE_LIB_DIR");
 
     let host_path = env::var_os("CUSTOM_VEHICLE_HOST_DLL_PATH")
