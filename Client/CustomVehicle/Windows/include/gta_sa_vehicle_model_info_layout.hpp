@@ -262,6 +262,8 @@ constexpr bool prepareVehicleModelInfoClone(
     auto& model_base = candidate.clump_model_info.base;
     model_base.reference_count = 0;
     model_base.texture_dictionary_index = txd_pool_slot;
+    // SetClump adds effects found in the new clump; do not inherit the base model's count.
+    model_base.two_d_effect_count = 0;
     model_base.two_d_effect_index = -1;
     model_base.object_info_index = -1;
     model_base.renderware_object = 0;
