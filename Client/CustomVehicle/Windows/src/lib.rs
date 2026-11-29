@@ -278,6 +278,10 @@ fn supports_network_version(version: SampClientSdkClientVersion) -> bool {
     )
 }
 
+fn is_expected_base_vehicle_model(actual_model_id: i32, expected_base_model_id: i32) -> bool {
+    (400..=611).contains(&expected_base_model_id) && actual_model_id == expected_base_model_id
+}
+
 fn has_native_game_state(version: SampClientSdkClientVersion) -> bool {
     matches!(
         version,
@@ -511,7 +515,10 @@ unsafe extern "system" fn native_game_tick_callback(
         // assigned. A stale stream-in or reused pool entry must not be swapped.
         context
             .pending_vehicle_base_exists_on_game_thread
-            .store(native_model_id == request.base_model_id, Ordering::Release);
+            .store(
+                is_expected_base_vehicle_model(native_model_id, request.base_model_id),
+                Ordering::Release,
+            );
         context
             .pending_vehicle_id_on_game_thread
             .store(u32::from(request.vehicle_id), Ordering::Release);
@@ -1917,7 +1924,7 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 #[cfg(test)]
 mod tests {
     use super::{
-        cache_path, crc32, custom_vehicle_pending_vehicle_queue_cancel,
+        cache_path, crc32, is_expected_base_vehicle_model, custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
         custom_vehicle_pending_vehicle_queue_pop, custom_vehicle_pending_vehicle_queue_size,
@@ -2022,6 +2029,15 @@ mod tests {
         ] {
             assert!(super::supports_network_version(version));
         }
+    }
+
+    #[test]
+    fn native_vehicle_probe_requires_the_expected_stock_base_model() {
+        assert!(is_expected_base_vehicle_model(400, 400));
+        assert!(is_expected_base_vehicle_model(611, 611));
+        assert!(!is_expected_base_vehicle_model(401, 400));
+        assert!(!is_expected_base_vehicle_model(612, 612));
+        assert!(!is_expected_base_vehicle_model(30001, 400));
     }
 
     #[test]
