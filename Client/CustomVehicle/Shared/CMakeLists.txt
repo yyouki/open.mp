@@ -88,7 +88,6 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
 			${CMAKE_CURRENT_SOURCE_DIR}/../Windows/include
 	)
 	target_compile_features(custom_vehicle_windows_native PUBLIC cxx_std_17)
-	target_compile_definitions(custom_vehicle_windows_native PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 	if(MSVC)
 		target_compile_options(custom_vehicle_windows_native PRIVATE /W4 /WX)
 	else()
