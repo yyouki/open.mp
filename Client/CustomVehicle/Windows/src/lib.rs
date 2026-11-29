@@ -456,6 +456,8 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
+        // Invalidate the previous tick's probe before publishing a new snapshot.
+        context.clear_pending_vehicle_probe();
         context.game_thread_tick_count.fetch_add(1, Ordering::Relaxed);
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
@@ -511,23 +513,24 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
-        // Mark the probe as valid only while the stock base model is still
-        // assigned. A stale stream-in or reused pool entry must not be swapped.
+        context
+            .pending_vehicle_id_on_game_thread
+            .store(u32::from(request.vehicle_id), Ordering::Relaxed);
+        context
+            .pending_vehicle_gta_handle_on_game_thread
+            .store(handle, Ordering::Relaxed);
+        context
+            .pending_vehicle_native_model_id_on_game_thread
+            .store(native_model_id, Ordering::Relaxed);
+
+        // Publish the validity flag last. Readers that acquire it see one
+        // coherent read-only probe snapshot from this game-thread callback.
         context
             .pending_vehicle_base_exists_on_game_thread
             .store(
                 is_expected_base_vehicle_model(native_model_id, request.base_model_id),
                 Ordering::Release,
             );
-        context
-            .pending_vehicle_id_on_game_thread
-            .store(u32::from(request.vehicle_id), Ordering::Release);
-        context
-            .pending_vehicle_gta_handle_on_game_thread
-            .store(handle, Ordering::Release);
-        context
-            .pending_vehicle_native_model_id_on_game_thread
-            .store(native_model_id, Ordering::Release);
     }));
 }
 
