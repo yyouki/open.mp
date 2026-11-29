@@ -41,6 +41,9 @@ int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_PendingVehicleBaseExist
 uint32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_PendingVehicleIdOnGameThread(void);
 int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread(void);
 
+/* Current native GTA model ID for the probed vehicle, or -1 when unavailable. */
+int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_PendingVehicleModelIdOnGameThread(void);
+
 /* Returns the number of custom model records currently held by the adapter. */
 size_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_ModelCount(void);
 
