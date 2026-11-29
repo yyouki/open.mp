@@ -85,6 +85,18 @@ struct CustomVehiclePendingVehicleQueue {
 }
 
 #[repr(C)]
+struct CustomVehicleNativeTxdSlotRegistry {
+    _private: [u8; 0],
+}
+
+type NativeTxdSlotAllocateCallback =
+    unsafe extern "C" fn(user_data: *mut c_void, txd_pool_slot: *mut i32) -> i32;
+type NativeTxdSlotRollbackCallback =
+    unsafe extern "C" fn(user_data: *mut c_void, txd_pool_slot: i32);
+type NativeTxdSlotVacancyCallback =
+    unsafe extern "C" fn(user_data: *mut c_void, txd_pool_slot: i32) -> i32;
+
+#[repr(C)]
 struct CustomVehicleCallbacksV1 {
     struct_size: u32,
     abi_version: u32,
@@ -215,6 +227,49 @@ unsafe extern "C" {
         output_model_id: *mut i32,
     ) -> i32;
     fn custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot: i32) -> i32;
+
+    fn custom_vehicle_windows_native_allocate_txd_slot(
+        custom_model_id: i32,
+        output_txd_pool_slot: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot: i32) -> i32;
+
+    fn custom_vehicle_native_txd_slot_registry_create(
+        first_slot: i32,
+        last_slot: i32,
+    ) -> *mut CustomVehicleNativeTxdSlotRegistry;
+    fn custom_vehicle_native_txd_slot_registry_destroy(
+        registry: *mut CustomVehicleNativeTxdSlotRegistry,
+    ) -> i32;
+    fn custom_vehicle_native_txd_slot_registry_size(
+        registry: *const CustomVehicleNativeTxdSlotRegistry,
+    ) -> usize;
+    fn custom_vehicle_native_txd_slot_registry_reserve(
+        registry: *mut CustomVehicleNativeTxdSlotRegistry,
+        custom_model_id: i32,
+        allocate_slot: Option<NativeTxdSlotAllocateCallback>,
+        rollback_slot: Option<NativeTxdSlotRollbackCallback>,
+        user_data: *mut c_void,
+        txd_pool_slot: *mut i32,
+        txd_resource_id: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_txd_slot_registry_find(
+        registry: *const CustomVehicleNativeTxdSlotRegistry,
+        custom_model_id: i32,
+        txd_pool_slot: *mut i32,
+        txd_resource_id: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_txd_slot_registry_retire(
+        registry: *mut CustomVehicleNativeTxdSlotRegistry,
+        custom_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_native_txd_slot_registry_release(
+        registry: *mut CustomVehicleNativeTxdSlotRegistry,
+        custom_model_id: i32,
+        expected_txd_pool_slot: i32,
+        is_slot_vacant: Option<NativeTxdSlotVacancyCallback>,
+        user_data: *mut c_void,
+    ) -> i32;
 
     fn custom_vehicle_pending_vehicle_queue_create() -> *mut CustomVehiclePendingVehicleQueue;
     fn custom_vehicle_pending_vehicle_queue_destroy(
