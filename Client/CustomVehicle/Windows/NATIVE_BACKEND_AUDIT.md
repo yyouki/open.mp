@@ -301,7 +301,7 @@ the independent index/occupancy/range checks above.
 is a Windows x86 backend primitive, not yet connected to the RPC/model
 lifecycle. It accepts only the custom vehicle model-ID range and requires the
 SDK's exact GTA executable fingerprint gate plus local PE32/module checks for
-the `CPools::GetVehicle`, `CTxdStore::AddTxdSlot`, and
+the `CPools::GetVehicle`, `CTxdStore::AddTxdSlot`,
 `CTxdStore::RemoveTxdSlot`, and `CKeyGen::GetUppercaseKey` code addresses.
 
 Before mutation it validates the complete TXD pool header, 5,000-entry storage
@@ -314,9 +314,10 @@ entry has a null dictionary, zero references, and no parent.
 `custom_vehicle_windows_native_rollback_empty_txd_slot(slot)` is deliberately
 narrow: it also requires a backend-owned allocation marker, so an arbitrary
 foreign empty TXD slot cannot be removed through this helper. It refuses any
-entry with a dictionary, nonzero references, a parent, or a non-reset streaming
-record. It calls `RemoveTxdSlot` only for an entry that passes all those checks,
-then re-runs the vacancy probe before clearing the ownership marker. This is
+entry with a dictionary, nonzero references, a parent, a non-reset streaming
+record, or a name hash different from the value recorded at allocation. It calls
+`RemoveTxdSlot` only for an entry that passes all those checks, then re-runs the
+vacancy probe before clearing the ownership marker. This is
 suitable for an allocation rejected before any TXD load/reference is attached;
 it is not a replacement for loaded-TXD teardown through
 `CStreaming::RemoveModel`.
