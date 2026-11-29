@@ -31,6 +31,22 @@ static_assert(offsetof(EntityProbeLayout, entity_info) == EntityInfoOffset);
 static_assert(sizeof(EntityProbeLayout) == 0x37u);
 static_assert(sizeof(void*) == 4u, "GTA SA 1.0 US requires a 32-bit process");
 
+bool isReadableProtection(DWORD protection) noexcept
+{
+    switch (protection & 0xFFu)
+    {
+        case PAGE_READONLY:
+        case PAGE_READWRITE:
+        case PAGE_WRITECOPY:
+        case PAGE_EXECUTE_READ:
+        case PAGE_EXECUTE_READWRITE:
+        case PAGE_EXECUTE_WRITECOPY:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool isCommittedReadableRange(const void* address, std::size_t size) noexcept
 {
     if (address == nullptr || size == 0u)
@@ -45,7 +61,8 @@ bool isCommittedReadableRange(const void* address, std::size_t size) noexcept
     }
 
     if (memory_info.State != MEM_COMMIT
-        || (memory_info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u)
+        || (memory_info.Protect & PAGE_GUARD) != 0u
+        || !isReadableProtection(memory_info.Protect))
     {
         return false;
     }
