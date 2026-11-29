@@ -566,24 +566,23 @@ fn execute_txd_slot_operation(
                 return result;
             }
 
-            // A previously completed rollback may already have freed the native
-            // entry while the portable registry still awaits its vacancy check.
-            let mut native_vacant = unsafe {
+            // This helper either rolls back an empty entry or confirms that a
+            // completed native teardown already removed it and clears our ledger.
+            let rollback_or_confirm = unsafe {
+                custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot)
+            };
+            let native_vacant = unsafe {
                 custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot)
             };
-            if native_vacant != 1 {
-                let _ = unsafe {
-                    custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot)
-                };
-                native_vacant = unsafe {
-                    custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot)
-                };
-            }
 
-            if native_vacant != 1 {
-                // -2 is the native profile/layout safety failure, not an occupied slot.
+            if rollback_or_confirm < 0 || native_vacant != 1 {
+                // A negative native result indicates an unsafe profile/layout.
                 // Keep the retired mapping so no caller can reuse it after a failed check.
-                result.status = if native_vacant == -2 { -100 } else { -3 };
+                result.status = if rollback_or_confirm < 0 || native_vacant == -2 {
+                    -100
+                } else {
+                    -3
+                };
                 result.txd_pool_slot = txd_pool_slot;
                 result.txd_resource_id = txd_resource_id;
                 return result;
