@@ -61,6 +61,39 @@ int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_RequestTxdPoolSlotProbe
  */
 int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdPoolSlotProbeResult(void);
 
+/* Native TXD registry operation kinds returned by the result getter. */
+enum
+{
+    CUSTOM_VEHICLE_WINDOWS_TXD_OPERATION_ALLOCATE = 1,
+    CUSTOM_VEHICLE_WINDOWS_TXD_OPERATION_RELEASE = 2
+};
+
+/* Queue allocation/release; native work is deferred to the verified game thread.
+ * Returns 1 when queued, 0 when busy/unavailable, and -1 for an invalid model ID.
+ */
+int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_RequestTxdSlotAllocation(
+    int32_t custom_model_id);
+int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_RequestTxdSlotRelease(
+    int32_t custom_model_id);
+
+/* Read the last completed operation; returns 1 when outputs are written,
+ * 0 while no completed result is available, and -1 for null output pointers.
+ * operation_kind is ALLOCATE or RELEASE. For allocation, status 1 = reserved,
+ * 2 = already reserved; negative values are registry/native errors. For release,
+ * status 1 = released, 0 = not found, -1 = slot mismatch, -2 = not retiring,
+ * -3 = still occupied/not yet unloaded, -4 = missing vacancy query, and
+ * -100 = native profile/layout could not be safely verified.
+ */
+int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdSlotOperationResult(
+    int32_t* operation_kind,
+    int32_t* custom_model_id,
+    int32_t* status,
+    int32_t* txd_pool_slot,
+    int32_t* txd_resource_id);
+
+/* Current number of TXD pool slots held by the registry. */
+size_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdSlotRegistrySize(void);
+
 /* Returns the number of custom model records currently held by the adapter. */
 size_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_ModelCount(void);
 
