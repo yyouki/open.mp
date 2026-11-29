@@ -35,6 +35,24 @@ std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
 std::int32_t custom_vehicle_windows_native_is_txd_slot_vacant(
     std::int32_t txd_pool_slot) noexcept;
 
+/*
+ * Allocates one empty CTxdPool slot for a custom model on the verified game thread.
+ * The paired CStreamingInfo entry must already be in its initialized NOT_LOADED state.
+ * Returns 1 on success, 0 when no candidate is available, -1 for invalid input,
+ * -2 for an unsafe native profile/layout, and -3 when post-allocation verification fails.
+ */
+std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
+    std::int32_t custom_model_id,
+    std::int32_t* output_txd_pool_slot) noexcept;
+
+/*
+ * Removes only an allocated TXD slot with null dictionary, zero references,
+ * no parent, and a reset streaming record. Active/partially loaded TXDs are refused.
+ * Must run on the verified GTA game thread. Returns 1 after vacancy is verified.
+ */
+std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
+    std::int32_t txd_pool_slot) noexcept;
+
 #ifdef __cplusplus
 }
 #endif
