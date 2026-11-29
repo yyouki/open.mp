@@ -84,8 +84,14 @@ inline constexpr std::int32_t StreamingInfoEntryCount = 26316;
 inline constexpr std::uint8_t PoolSlotEmptyMask = 0x80u;
 inline constexpr std::uint8_t StreamingLoadStateNotLoaded = 0u;
 
+struct BackendTxdSlotOwnership
+{
+    bool owned;
+    std::uint32_t name_hash;
+};
+
 // Accessed only by the verified game-thread allocator/rollback callbacks.
-std::array<bool, TxdPoolSlotCount> AllocatedTxdSlotsByThisBackend {};
+std::array<BackendTxdSlotOwnership, TxdPoolSlotCount> AllocatedTxdSlotsByThisBackend {};
 
 static_assert(sizeof(TxdPoolLayout) == 0x14u);
 static_assert(offsetof(TxdPoolLayout, storage) == 0x00u);
@@ -489,7 +495,8 @@ std::int32_t findNextFreeTxdPoolSlot(const TxdPoolLayout& pool) noexcept
 
 bool isAllocatedTxdSlotEmptyAndSafe(
     const TxdPoolLayout& pool,
-    std::int32_t txd_pool_slot) noexcept
+    std::int32_t txd_pool_slot,
+    std::uint32_t expected_name_hash) noexcept
 {
     if (txd_pool_slot < 0 || txd_pool_slot >= static_cast<std::int32_t>(pool.capacity))
     {
@@ -507,6 +514,7 @@ bool isAllocatedTxdSlotEmptyAndSafe(
         && definition.rw_dictionary == 0u
         && definition.reference_count == 0
         && definition.parent_index == -1
+        && definition.name_hash == expected_name_hash
         && isTxdStreamingInfoInitialized(txd_pool_slot);
 }
 } // namespace
@@ -602,7 +610,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
         return 0;
     }
     if (candidate_slot < 0
-        || AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(candidate_slot)]
+        || AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(candidate_slot)].owned
         || !isTxdStreamingInfoInitialized(candidate_slot))
     {
         return -2;
@@ -632,7 +640,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
     const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
     TxdDefProbeLayout definition {};
     if ((slot_states[allocated_slot] & PoolSlotEmptyMask) != 0u
-        || AllocatedTxdSlotsByThisBackend[allocated_slot_index]
+        || AllocatedTxdSlotsByThisBackend[allocated_slot_index].owned
         || !readTxdSlotDefinition(pool, allocated_slot, definition)
         || definition.rw_dictionary != 0u
         || definition.reference_count != 0
@@ -646,7 +654,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
 
     // The native uppercase key proves that this exact AddTxdSlot call created
     // the returned TxdDef. Only now is rollback ownership recorded.
-    AllocatedTxdSlotsByThisBackend[allocated_slot_index] = true;
+    AllocatedTxdSlotsByThisBackend[allocated_slot_index] = BackendTxdSlotOwnership{
+        true,
+        expected_name_hash
+    };
     if (allocated_slot != candidate_slot)
     {
         // The native allocator selected another slot after preflight. We have
@@ -673,13 +684,15 @@ extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
     }
 
     const auto slot_index = static_cast<std::size_t>(txd_pool_slot);
-    if (!AllocatedTxdSlotsByThisBackend[slot_index])
+    const auto ownership = AllocatedTxdSlotsByThisBackend[slot_index];
+    if (!ownership.owned)
     {
         return 0;
     }
 
     TxdPoolLayout pool {};
-    if (!readValidatedTxdPool(pool) || !isAllocatedTxdSlotEmptyAndSafe(pool, txd_pool_slot))
+    if (!readValidatedTxdPool(pool)
+        || !isAllocatedTxdSlotEmptyAndSafe(pool, txd_pool_slot, ownership.name_hash))
     {
         return 0;
     }
@@ -693,7 +706,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
         return 0;
     }
 
-    AllocatedTxdSlotsByThisBackend[slot_index] = false;
+    AllocatedTxdSlotsByThisBackend[slot_index] = BackendTxdSlotOwnership{};
     return 1;
 }
 
