@@ -88,7 +88,11 @@ struct VehicleModelBinding
  * thread after the original CGame::Process has completed. These callbacks must
  * not re-enter VehicleModelLifecycleController.
  *
- * create_model_info is synchronous. The asset callback is called once to request
+ * create_model_info is synchronous. When it creates a shallow vehicle-model-info
+ * clone, it must retain the source model identified by model.baseId before publishing
+ * the clone: the clone shares the source collision-model pointer. destroy_model must
+ * release that source-model reference only after the clone's clump, vehicle structure,
+ * and model-info entry are fully torn down. The asset callback is called once to request
  * streaming and again on later game ticks to poll it; Pending keeps the model-info
  * slot reserved without blocking the game thread. The clump callback may return
  * Pending when a bounded native resource (notably GTA's 50-entry
