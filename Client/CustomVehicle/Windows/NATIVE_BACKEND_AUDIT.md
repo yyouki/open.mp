@@ -22,18 +22,27 @@ exists; it does not pop the queue, allocate a native model, parse RenderWare
 assets, attach a clump, or mutate a vehicle.
 
 The pinned `modkit-sdk` service supplies a callback-scoped game-thread token,
-`SampPoolService::vehicle_handle`, and `GtaSaService::entity_exists`. A vehicle
-handle is not a native pointer. The currently pinned GTA service does not expose
-a typed operation to retrieve a vehicle object or change its model index. The
-Windows backend therefore still needs either:
+`SampPoolService::vehicle_handle`, and `GtaSaService::entity_exists`. The
+vehicle handle is a GTA pool reference, not a pointer. The pinned SDK's pool
+adapter computes it through GTA's `CPools::GetVehicleRef` entry
+(`0x54FFC0`) after resolving the SA-MP pool entry. The matching GTA accessor
+`CPools::GetVehicle(handle)` is at `0x54FFF0`; the audited implementation
+returns `ms_pVehiclePool->GetAtRef(handle)`.
 
-1. a strictly profile-gated, generation-safe native vehicle-pool accessor and
-   vtable dispatch; or
-2. a reviewed extension to the host service API that exposes the required
-   typed vehicle operation without exposing arbitrary pointers.
-
-Do not cast the integer returned by `vehicle_handle` to a pointer. Do not use a
+This means a separate host-service extension is not inherently required for
+the Windows x86 profile: a profile-gated wrapper can resolve the handle to a
+`CVehicle*` inside the callback-scoped game-thread window. It must still check
+`entity_exists` first, call `CPools::GetVehicle` only on that game thread,
+and validate the returned pointer, entity type, model ID, and vtable before
+using it. Never cast the integer handle directly to a pointer, and never use a
 handle after a pool-remap or entity-existence check has failed.
+
+The pinned `CEntity` layout places `m_nModelIndex` at offset `0x22`; MTA's
+matching interface also records entity type at offset `0x36` (vehicle type
+value 2). The vtable contains the virtual `SetModelIndex` override. Vehicles
+such as `CAutomobile` override this method to perform additional setup, so
+the backend must dispatch through the live object's verified vtable slot,
+not call the base `CEntity::SetModelIndex` address unconditionally.
 
 ## Verified model-info facts
 
@@ -231,10 +240,12 @@ Before changing a spawned vehicle, the native consumer must:
 - bind the SA-MP pool ID to the custom model using the generation-tagged lease;
 - release the lease only after the native entity has completed teardown.
 
-The current SDK service can map a SA-MP pool ID to a GTA handle and confirm
-existence, but does not expose the live vehicle pointer, current model index, or
-a typed model-swap operation. This is a concrete integration blocker, not a
-reason to treat the handle as a pointer.
+The SDK service maps a SA-MP pool ID to a GTA handle and confirms
+existence. The Windows x86 native accessor can use the verified
+`CPools::GetVehicle(handle)` function to resolve the live pointer inside the
+game-thread callback. Reading the current model index and invoking the correct
+vehicle-subclass virtual setter remain part of the native accessor implementation;
+the handle itself must never be treated as a pointer.
 
 ## Implementation sequence
 
