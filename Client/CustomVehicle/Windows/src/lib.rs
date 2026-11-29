@@ -493,7 +493,13 @@ unsafe extern "C" fn native_txd_slot_vacancy_callback(
     txd_pool_slot: i32,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot)
+        // The portable C++ registry treats any nonzero callback value as vacant.
+        // Normalize native status codes so only an exact success can release a slot.
+        if custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) == 1 {
+            1
+        } else {
+            0
+        }
     }))
     .unwrap_or(0)
 }
