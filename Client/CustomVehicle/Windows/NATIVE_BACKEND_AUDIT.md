@@ -325,11 +325,25 @@ suitable for an allocation rejected before any TXD load/reference is attached;
 it is not a replacement for loaded-TXD teardown through
 `CStreaming::RemoveModel`.
 
-These two native functions are not yet called by the Rust adapter or the
-portable TXD registry. No public reserve API or renderer is enabled by this
-step. The next integration step must connect them to
-`TxdResourceSlotRegistry` on the verified game thread and prevent shutdown
-while any mapping remains reserved.
+The Windows x86 Rust adapter exposes
+`CustomVehicleWindows_RequestTxdSlotAllocation` and
+`CustomVehicleWindows_RequestTxdSlotRelease`. Requests enter a single-operation
+queue and are consumed only from the registered, verified game-thread callback.
+The adapter calls the portable `TxdResourceSlotRegistry` synchronously there,
+which owns the custom-model-to-TXD-slot/resource-ID mapping. The operation result
+and registry-size exports expose only copied integers, never GTA pointers.
+
+Shutdown is refused while an operation is pending/processing or the registry
+still owns a TXD mapping. Release retires the portable mapping and invokes the
+native rollback/confirmation helper; it succeeds only when the native pool slot
+and paired `CStreamingInfo` entry are both confirmed vacant. A loaded dictionary
+or stale streaming record leaves the mapping retired and reserved for retry.
+
+This integrates allocation and empty-slot release, but it does not load TXD
+streams, create RenderWare dictionaries/clumps, register vehicle model-info,
+attach vehicle structures, or swap live vehicles. A future loader must add the
+audited TXD stream/refcount/streaming-state lifecycle before releasing any
+loaded dictionary.
 
 MTA's source also confirms the field initialization pattern in
 [`CTxdPoolSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTxdPoolSA.cpp)
