@@ -364,9 +364,73 @@ fn is_connection_termination_packet(packet_id: u8) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TxdSlotOperationKind {
+    Allocate,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TxdSlotOperationRequest {
+    kind: TxdSlotOperationKind,
+    custom_model_id: i32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TxdSlotOperationResult {
+    kind: TxdSlotOperationKind,
+    custom_model_id: i32,
+    status: i32,
+    txd_pool_slot: i32,
+    txd_resource_id: i32,
+}
+
+#[derive(Default)]
+struct TxdSlotOperationState {
+    request: Option<TxdSlotOperationRequest>,
+    processing: bool,
+    result: Option<TxdSlotOperationResult>,
+}
+
+impl TxdSlotOperationState {
+    fn enqueue(&mut self, request: TxdSlotOperationRequest) -> bool {
+        if self.request.is_some() || self.processing {
+            return false;
+        }
+        self.result = None;
+        self.request = Some(request);
+        true
+    }
+
+    fn take(&mut self) -> Option<TxdSlotOperationRequest> {
+        if self.processing {
+            return None;
+        }
+        let request = self.request.take()?;
+        self.processing = true;
+        Some(request)
+    }
+
+    fn complete(&mut self, result: TxdSlotOperationResult) {
+        self.result = Some(result);
+        self.processing = false;
+    }
+
+    fn has_pending_work(&self) -> bool {
+        self.request.is_some() || self.processing
+    }
+}
+
+#[repr(C)]
+struct NativeTxdSlotCallbackContext {
+    custom_model_id: i32,
+}
+
 struct BridgeContext {
     adapter: AtomicPtr<CustomVehicleAdapter>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
+    txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
+    txd_slot_operations: Mutex<TxdSlotOperationState>,
     hooks_ready: AtomicBool,
     outgoing: Sender<WorkerMessage<OutgoingRpc>>,
     downloads: Sender<WorkerMessage<DownloadJob>>,
