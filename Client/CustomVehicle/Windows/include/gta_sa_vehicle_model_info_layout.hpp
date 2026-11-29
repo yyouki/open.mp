@@ -68,6 +68,8 @@ struct StreamingInfoLayout
 };
 
 // The fixed 0x20-byte CBaseModelInfo prefix of CVehicleModelInfo.
+inline constexpr std::uint16_t BaseModelInfoOwnsCollisionModelFlag = 1u << 5;
+
 struct BaseModelInfoLayout
 {
 	std::uint32_t vtable;
@@ -262,6 +264,11 @@ constexpr bool prepareVehicleModelInfoClone(
     auto& model_base = candidate.clump_model_info.base;
     model_base.reference_count = 0;
     model_base.texture_dictionary_index = txd_pool_slot;
+    // Keep the base collision pointer shared; the runtime must pin the base model until clone teardown.
+    // This clone must not free the base model's collision resource.
+    model_base.flags = static_cast<std::uint16_t>(model_base.flags & ~BaseModelInfoOwnsCollisionModelFlag);
+    // SetClump adds effects found in the new clump; do not inherit the base model's count.
+    model_base.two_d_effect_count = 0;
     model_base.two_d_effect_index = -1;
     model_base.object_info_index = -1;
     model_base.renderware_object = 0;
