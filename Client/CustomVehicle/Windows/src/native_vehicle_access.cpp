@@ -26,6 +26,28 @@ struct EntityProbeLayout
     std::uint8_t entity_info;
 };
 
+struct VehiclePoolLayout
+{
+    void* storage;
+    void* slot_states;
+    std::uint32_t capacity;
+    std::int32_t last_free_slot;
+    std::uint8_t owns_allocations;
+    std::uint8_t deal_with_no_memory;
+    std::uint8_t reserved[2];
+};
+
+inline constexpr std::uint32_t MinimumVehiclePoolCapacity = 110u;
+inline constexpr std::uint32_t MaximumVehiclePoolCapacity = 4096u;
+
+static_assert(offsetof(VehiclePoolLayout, storage) == 0x00u);
+static_assert(offsetof(VehiclePoolLayout, slot_states) == 0x04u);
+static_assert(offsetof(VehiclePoolLayout, capacity) == 0x08u);
+static_assert(offsetof(VehiclePoolLayout, last_free_slot) == 0x0Cu);
+static_assert(offsetof(VehiclePoolLayout, owns_allocations) == 0x10u);
+static_assert(offsetof(VehiclePoolLayout, deal_with_no_memory) == 0x11u);
+static_assert(sizeof(VehiclePoolLayout) == 0x14u);
+
 static_assert(offsetof(EntityProbeLayout, model_index) == EntityModelIndexOffset);
 static_assert(offsetof(EntityProbeLayout, entity_info) == EntityInfoOffset);
 static_assert(sizeof(EntityProbeLayout) == 0x38u);
@@ -221,14 +243,24 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     }
 
     constexpr std::uintptr_t VehiclePoolPointerAddress = 0x00B74494u;
-    void* vehicle_pool = nullptr;
     const auto* vehicle_pool_pointer = reinterpret_cast<const void*>(VehiclePoolPointerAddress);
-    if (!isCommittedReadableRange(vehicle_pool_pointer, sizeof(vehicle_pool)))
+    if (!isCommittedReadableRange(vehicle_pool_pointer, sizeof(void*)))
     {
         return -2;
     }
-    std::memcpy(&vehicle_pool, vehicle_pool_pointer, sizeof(vehicle_pool));
-    if (!isCommittedReadableRange(vehicle_pool, sizeof(void*)))
+
+    VehiclePoolLayout vehicle_pool {};
+    void* vehicle_pool_address = nullptr;
+    std::memcpy(&vehicle_pool_address, vehicle_pool_pointer, sizeof(vehicle_pool_address));
+    if (!isCommittedReadableRange(vehicle_pool_address, sizeof(vehicle_pool)))
+    {
+        return -2;
+    }
+    std::memcpy(&vehicle_pool, vehicle_pool_address, sizeof(vehicle_pool));
+    if (vehicle_pool.capacity < MinimumVehiclePoolCapacity
+        || vehicle_pool.capacity > MaximumVehiclePoolCapacity
+        || !isCommittedReadableRange(vehicle_pool.storage, 1u)
+        || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
     {
         return -2;
     }
