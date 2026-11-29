@@ -28,7 +28,7 @@ struct EntityProbeLayout
 
 static_assert(offsetof(EntityProbeLayout, model_index) == EntityModelIndexOffset);
 static_assert(offsetof(EntityProbeLayout, entity_info) == EntityInfoOffset);
-static_assert(sizeof(EntityProbeLayout) == 0x37u);
+static_assert(sizeof(EntityProbeLayout) == 0x38u);
 static_assert(sizeof(void*) == 4u, "GTA SA 1.0 US requires a 32-bit process");
 
 bool isReadableProtection(DWORD protection) noexcept
