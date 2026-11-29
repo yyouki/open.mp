@@ -244,6 +244,29 @@ are initialized before it writes. It computes the object pointer from
 and adjusts the generation byte. Calling it with an untrusted, out-of-range,
 or already occupied index can corrupt memory or overwrite a live dictionary.
 
+The native `CTxdStore::AddTxdSlot` entry (`0x731C80`) uses the GTA
+`CPool::New()` path. The pinned `CPool::New()` first finds a free slot using
+`m_LastFreeSlot` and the slot-state bitmap, then marks it occupied, increments
+its 7-bit generation reference, fills the storage, and returns the new
+`TxdDef`. A future allocator can safely predict the selected slot only by
+reproducing the exact `FindFreeSlot()` scan order, validating the cursor and
+bitmap, checking that candidate's `CStreamingInfo` is initialized, and then
+calling `AddTxdSlot` on the same game-thread turn. It must verify the returned
+slot is the predicted slot before publishing the mapping. A mismatch must be
+rolled back before any TXD stream or reference is attached.
+
+The native `CTxdStore::RemoveTxdSlot` entry (`0x731CD0`) is **not** the full
+TXD teardown path. It destroys `m_pRwDictionary` if non-null and deletes the
+pool entry, but it does not release `m_wParentIndex` or reset the associated
+`CStreamingInfo`. The correct active-TXD teardown is to release all model,
+clump, and loader references; let the final `CTxdStore::RemoveRef` invoke
+`CStreaming::RemoveModel` while the TXD resource is marked `LOADED`; verify
+that `CTxdStore::RemoveTxd` has nulled the dictionary and balanced the parent
+reference; verify the streaming record has returned to its initialized
+`NOT_LOADED` state; and only then call `RemoveTxdSlot` to free the CPool entry.
+Never call `RemoveTxdSlot` first on a loaded TXD and assume it will perform
+parent-reference or streaming cleanup.
+
 The MTA wrapper first invokes this helper only after its caller has selected a
 free slot. Our native allocator must go further and perform all checks itself:
 
