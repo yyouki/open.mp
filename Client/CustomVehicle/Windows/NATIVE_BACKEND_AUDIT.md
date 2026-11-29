@@ -302,7 +302,7 @@ is a Windows x86 backend primitive, not yet connected to the RPC/model
 lifecycle. It accepts only the custom vehicle model-ID range and requires the
 SDK's exact GTA executable fingerprint gate plus local PE32/module checks for
 the `CPools::GetVehicle`, `CTxdStore::AddTxdSlot`, and
-`CTxdStore::RemoveTxdSlot` code addresses.
+`CTxdStore::RemoveTxdSlot`, and `CKeyGen::GetUppercaseKey` code addresses.
 
 Before mutation it validates the complete TXD pool header, 5,000-entry storage
 and slot-state arrays, cursor range, the first slot selected by the pinned
