@@ -131,6 +131,21 @@ RenderWare dictionary, assigns it to the allocated pool entry, and establishes
 the TXD parent relationship. It is suitable for the project's verified TXD byte
 buffer; it is not the same thing as writing an entry into the model-info table.
 
+The pinned `TxdDef` record is exactly `0x0C` bytes: RenderWare dictionary
+pointer at `0x00`, signed 16-bit reference count at `0x04`, signed 16-bit
+parent slot at `0x06`, and 32-bit name hash at `0x08`. The GTA `CPool<TxdDef>`
+header uses the same x86 `0x14)-byte CPool layout recorded above.
+
+`LoadTxd` calls `SetupTxdParent` after a successful read. When a parent exists,
+that call links the dictionaries and increments the parent's reference count.
+During removal, `CTxdStore::RemoveTxd` destroys the dictionary, removes that
+parent reference, and nulls the dictionary pointer. `CTxdStore::RemoveRef`
+decrements the count and requests streaming removal when it reaches zero or
+below. Native cleanup must track both the custom slot's own reference count
+and any parent reference acquired by the loaded TXD; never release the pool
+slot while either remains active or streaming has not reached the verified
+empty state.
+
 The `custom_vehicle_native_txd_slot_registry` contract requires the allocator
 to preflight `CTxdPool::GetNoOfFreeSpaces()` before calling
 `CTxdStore::AddTxdSlot`. This matters because the GTA pool's allocation path
