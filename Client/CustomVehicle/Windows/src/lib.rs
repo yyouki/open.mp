@@ -1908,6 +1908,10 @@ fn stop_workers(
         let _ = worker.join();
     }
 
+    // No registry slot may survive normal teardown. The shutdown guard checks
+    // that the registry is empty before this point.
+    let _ = destroy_empty_txd_slot_registry(context);
+
     let adapter = context.adapter.swap(ptr::null_mut(), Ordering::AcqRel);
     if !adapter.is_null() {
         unsafe {
@@ -1973,6 +1977,15 @@ fn cleanup_context(
         return;
     }
 
+    if !destroy_empty_txd_slot_registry(context) {
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        state.context = Some(Arc::clone(context));
+        state.subscriptions = subscriptions;
+        state.workers = workers;
+        state.native_tick = None;
+        return;
+    }
+
     stop_workers(context, workers);
 }
 
@@ -1986,6 +1999,18 @@ pub extern "system" fn CustomVehicleWindows_Shutdown() -> BOOL {
                 .wait(state)
                 .unwrap_or_else(|error| error.into_inner());
         }
+
+        // Refuse unload while a queued operation or native TXD mapping remains.
+        // The caller can retire/release the mapping and retry shutdown afterwards.
+        if state
+            .context
+            .as_ref()
+            .is_some_and(|context| !txd_slot_registry_can_shutdown(context))
+        {
+            state.shutting_down = false;
+            return 0;
+        }
+
         (
             state.context.take(),
             std::mem::take(&mut state.subscriptions),
@@ -2014,6 +2039,15 @@ pub extern "system" fn CustomVehicleWindows_Shutdown() -> BOOL {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.context = Some(context);
         state.subscriptions = subscriptions;
+        state.workers = workers;
+        state.native_tick = None;
+        return 0;
+    }
+
+    if !destroy_empty_txd_slot_registry(&context) {
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        state.context = Some(context);
+        state.subscriptions = Vec::new();
         state.workers = workers;
         state.native_tick = None;
         return 0;
