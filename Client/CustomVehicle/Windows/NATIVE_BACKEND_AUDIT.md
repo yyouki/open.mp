@@ -248,12 +248,13 @@ The native `CTxdStore::AddTxdSlot` entry (`0x731C80`) uses the GTA
 `CPool::New()` path. The pinned `CPool::New()` first finds a free slot using
 `m_LastFreeSlot` and the slot-state bitmap, then marks it occupied, increments
 its 7-bit generation reference, fills the storage, and returns the new
-`TxdDef`. A future allocator can safely predict the selected slot only by
-reproducing the exact `FindFreeSlot()` scan order, validating the cursor and
-bitmap, checking that candidate's `CStreamingInfo` is initialized, and then
-calling `AddTxdSlot` on the same game-thread turn. It must verify the returned
-slot is the predicted slot before publishing the mapping. A mismatch must be
-rolled back before any TXD stream or reference is attached.
+`TxdDef`. The Windows x86 backend now includes a guarded allocation primitive
+that reproduces the exact `FindFreeSlot()` scan order, validates the cursor and
+full pool arrays, and confirms the paired `CStreamingInfo` entry is initialized
+before calling `AddTxdSlot` on the same verified game-thread callback. It
+compares the returned index with the predicted candidate and publishes no slot
+when the values differ. On a mismatch it deliberately does not free an entry
+whose ownership cannot be proven.
 
 The native `CTxdStore::RemoveTxdSlot` entry (`0x731CD0`) is **not** the full
 TXD teardown path. It destroys `m_pRwDictionary` if non-null and deletes the
@@ -291,6 +292,35 @@ The pool has a `GetFreeSlot()` helper, but it is only safe after its pool object
 and map pointers have been validated. It selects a currently empty slot; it does
 not itself allocate it. The actual `AllocateAt` remains unsafe to call before
 the independent index/occupancy/range checks above.
+
+### Current native allocation primitive
+
+`custom_vehicle_windows_native_allocate_txd_slot(custom_model_id, &slot)`
+is a Windows x86 backend primitive, not yet connected to the RPC/model
+lifecycle. It accepts only the custom vehicle model-ID range and requires the
+SDK's exact GTA executable fingerprint gate plus local PE32/module checks for
+the `CPools::GetVehicle`, `CTxdStore::AddTxdSlot`, and
+`CTxdStore::RemoveTxdSlot` code addresses.
+
+Before mutation it validates the complete TXD pool header, 5,000-entry storage
+and slot-state arrays, cursor range, the first slot selected by the pinned
+`CPool::FindFreeSlot()` scan, and that slot's initialized streaming record.
+It then calls `AddTxdSlot` with a deterministic per-model name and verifies
+that the returned slot matches the predicted candidate and that the resulting
+entry has a null dictionary, zero references, and no parent.
+
+`custom_vehicle_windows_native_rollback_empty_txd_slot(slot)` is deliberately
+narrow: it refuses any entry with a dictionary, nonzero references, a parent,
+or a non-reset streaming record. It calls `RemoveTxdSlot` only for an entry
+that passes all those checks, then re-runs the vacancy probe. This is suitable
+for an allocation rejected before any TXD load/reference is attached; it is
+not a replacement for loaded-TXD teardown through `CStreaming::RemoveModel`.
+
+These two native functions are not yet called by the Rust adapter or the
+portable TXD registry. No public reserve API or renderer is enabled by this
+step. The next integration step must connect them to
+`TxdResourceSlotRegistry` on the verified game thread and prevent shutdown
+while any mapping remains reserved.
 
 MTA's source also confirms the field initialization pattern in
 [`CTxdPoolSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTxdPoolSA.cpp)
