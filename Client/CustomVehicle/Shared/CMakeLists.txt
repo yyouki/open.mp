@@ -67,6 +67,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
 	# This target performs no native calls and links no game addresses.
 	add_library(custom_vehicle_native_layout_check OBJECT
 		${CMAKE_CURRENT_SOURCE_DIR}/../Windows/tests/native_vehicle_model_info_layout_check.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/../Windows/tests/native_txd_pool_allocator_check.cpp
 	)
 	target_include_directories(custom_vehicle_native_layout_check
 		PRIVATE
