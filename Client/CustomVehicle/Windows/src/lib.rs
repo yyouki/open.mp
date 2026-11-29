@@ -817,6 +817,10 @@ unsafe extern "system" fn native_game_tick_callback(
                 .store(probe_result, Ordering::Release);
         }
 
+        // Native TXD allocation/rollback is serialized through the same
+        // verified game-thread callback, never from RPC or download workers.
+        process_pending_txd_slot_operation(&context);
+
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
             context
@@ -998,6 +1002,18 @@ fn initialize() {
         return;
     }
 
+    // The portable registry owns the mapping; native TXD memory is touched only
+    // by its callbacks from the verified game-thread tick.
+    let txd_slot_registry = unsafe {
+        custom_vehicle_native_txd_slot_registry_create(0, 4_999)
+    };
+    if txd_slot_registry.is_null() {
+        unsafe {
+            let _ = custom_vehicle_pending_vehicle_queue_destroy(pending_vehicles);
+        }
+        return;
+    }
+
     let cache_root = cache_root();
     let (outgoing_tx, outgoing_rx) = mpsc::channel();
     let (download_tx, download_rx) = mpsc::channel();
@@ -1005,6 +1021,8 @@ fn initialize() {
     let context = Arc::new(BridgeContext {
         adapter: AtomicPtr::new(ptr::null_mut()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
+        txd_slot_registry: AtomicPtr::new(txd_slot_registry),
+        txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
         hooks_ready: AtomicBool::new(false),
         outgoing: outgoing_tx,
         downloads: download_tx,
