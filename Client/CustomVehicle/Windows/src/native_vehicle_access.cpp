@@ -570,7 +570,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
     std::int32_t custom_model_id,
     std::int32_t* output_txd_pool_slot) noexcept
 {
-    if (output_txd_pool_slot == nullptr || custom_model_id < 30001 || custom_model_id > 32767)
+    if (output_txd_pool_slot == nullptr
+        || !isCommittedWritableRange(output_txd_pool_slot, sizeof(*output_txd_pool_slot))
+        || custom_model_id < 30001
+        || custom_model_id > 32767)
     {
         return -1;
     }
