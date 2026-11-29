@@ -1764,7 +1764,9 @@ pub extern "system" fn CustomVehicleWindows_RequestTxdPoolSlotProbe(slot: i32) -
     let Some(context) = state.context.as_ref() else {
         return 0;
     };
-    if !context.native_tick_registered.load(Ordering::Acquire) {
+    if context.stopping.load(Ordering::Acquire)
+        || !context.native_tick_registered.load(Ordering::Acquire)
+    {
         return 0;
     }
 
