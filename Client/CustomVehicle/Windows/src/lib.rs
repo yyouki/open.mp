@@ -1141,12 +1141,21 @@ fn process_pending_txd_load(context: &BridgeContext) {
         if completed && same_generation {
             queue.record_loaded_models(&request.loaded_model_ids);
         }
+        drop(queue);
+
+        let cleanup_succeeded = if completed && same_generation {
+            true
+        } else {
+            abort_loaded_txd_models(context, &request.loaded_model_ids)
+        };
 
         let result = TxdLoadOperationResult {
             checksum: request.checksum,
             custom_model_id: -1,
             status: if completed && same_generation {
                 2
+            } else if !cleanup_succeeded {
+                -10
             } else if same_generation {
                 -13
             } else {
@@ -1155,12 +1164,6 @@ fn process_pending_txd_load(context: &BridgeContext) {
             txd_pool_slot: -1,
             txd_resource_id: -1,
         };
-        drop(queue);
-
-        if !same_generation && !abort_loaded_txd_models(context, &request.loaded_model_ids) {
-            // abort_loaded_txd_models has already retired and queued any cleanup
-            // it could not prove complete; preserve the diagnostic failure.
-        }
 
         context
             .txd_load_queue
