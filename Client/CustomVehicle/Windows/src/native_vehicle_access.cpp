@@ -1346,20 +1346,31 @@ public:
     VehicleDffGlobalContext(const VehicleDffGlobalContext&) = delete;
     VehicleDffGlobalContext& operator=(const VehicleDffGlobalContext&) = delete;
 
-    ~VehicleDffGlobalContext()
+    void restoreParserContexts() noexcept
     {
         using VoidFunction = void (__cdecl*)();
         using SetCollisionModelInfoFunction = void (__cdecl*)(void*);
 
-        // Match CFileLoader::LoadClumpFile's reverse-order restoration.
+        // Match CFileLoader::LoadClumpFile: restore collision and the common
+        // texture callback immediately after RpClumpStreamRead.
         if (collision_context_set_)
         {
             reinterpret_cast<SetCollisionModelInfoFunction>(CollisionPluginSetModelInfoAddress)(nullptr);
+            collision_context_set_ = false;
         }
         if (common_txd_callback_set_)
         {
             reinterpret_cast<VoidFunction>(VehicleModelInfoStopCommonTxdCallbackAddress)();
+            common_txd_callback_set_ = false;
         }
+    }
+
+    ~VehicleDffGlobalContext()
+    {
+        using VoidFunction = void (__cdecl*)();
+        restoreParserContexts();
+
+        // CStreaming keeps this DFF's TXD current until after SetClump returns.
         if (current_txd_pushed_)
         {
             reinterpret_cast<VoidFunction>(TxdStorePopCurrentTxdAddress)();
@@ -1515,21 +1526,22 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
     clone->clump_model_info.base.flags = static_cast<std::uint16_t>(
         clone->clump_model_info.base.flags & ~VehicleCollisionOwnershipMask);
 
-    void* clump = nullptr;
-    bool stream_closed = false;
+    VehicleDffGlobalContext dff_context(txd_pool_slot, clone);
+    VehicleDffMemoryStream stream(dff_bytes, dff_size);
+    if (stream.get() == nullptr)
     {
-        VehicleDffGlobalContext dff_context(txd_pool_slot, clone);
-        VehicleDffMemoryStream stream(dff_bytes, dff_size);
-        if (stream.get() == nullptr)
-        {
-            (void)restoreSharedVehicleCollision(ownership);
-            return -4;
-        }
-
-        using ReadClumpFunction = void* (__cdecl*)(void*);
-        clump = reinterpret_cast<ReadClumpFunction>(RpClumpStreamReadAddress)(stream.get());
-        stream_closed = stream.close();
+        (void)restoreSharedVehicleCollision(ownership);
+        return -4;
     }
+
+    using ReadClumpFunction = void* (__cdecl*)(void*);
+    void* clump = reinterpret_cast<ReadClumpFunction>(RpClumpStreamReadAddress)(stream.get());
+    const bool stream_closed = stream.close();
+
+    // Collision/plugin globals are restored now, but current TXD remains pushed
+    // until this function returns after CVehicleModelInfo::SetClump and TXD ref
+    // transfer. This mirrors CStreaming::ConvertBufferToObject + FileLoader.
+    dff_context.restoreParserContexts();
 
     if (clump == nullptr || !stream_closed)
     {
