@@ -2206,11 +2206,15 @@ fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
     if txd_loads.has_pending_work() {
         return false;
     }
+    drop(txd_loads);
 
-    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
-    if !backend.is_null()
-        && unsafe { custom_vehicle_native_vehicle_model_backend_size(backend) } != 0
-    {
+    // Match clear_waiting_txd_loads lock order: TXD queue -> lifecycle -> DFF queue.
+    // This avoids a shutdown/disconnect deadlock while both paths inspect owners.
+    let lifecycle = context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if lifecycle.has_pending_retirement() {
         return false;
     }
 
@@ -2221,12 +2225,13 @@ fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
     if !dff_queue.assets.is_empty() || dff_queue.buffered_bytes != 0 {
         return false;
     }
+    drop(dff_queue);
+    drop(lifecycle);
 
-    let lifecycle = context
-        .vehicle_lifecycle
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if lifecycle.has_pending_retirement() {
+    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+    if !backend.is_null()
+        && unsafe { custom_vehicle_native_vehicle_model_backend_size(backend) } != 0
+    {
         return false;
     }
 
