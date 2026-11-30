@@ -1589,10 +1589,9 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
 
     if (clump == nullptr || !stream_closed)
     {
-        if (clump != nullptr)
+        if (!destroyUnattachedDffClump(ownership, clump))
         {
-            using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
-            (void)reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(clump);
+            return -8; // Retain clump/collision ownership for a later unload retry.
         }
         if (!restoreSharedVehicleCollision(ownership))
         {
@@ -1608,8 +1607,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
         // pinned base model's collision resource.
         if (!restoreSharedVehicleCollision(ownership))
         {
-            using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
-            (void)reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(clump);
+            if (!destroyUnattachedDffClump(ownership, clump))
+            {
+                return -8;
+            }
             return -5;
         }
     }
@@ -1622,8 +1623,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
             || (loaded_model_base.flags
                 & custom_vehicle::gta_sa::BaseModelInfoIsLodFlag) == 0u)
         {
-            using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
-            (void)reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(clump);
+            if (!destroyUnattachedDffClump(ownership, clump))
+            {
+                return -8;
+            }
             (void)restoreSharedVehicleCollision(ownership);
             return -5;
         }
@@ -1672,10 +1675,9 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
                 return -6; // Keep clump_attached true so unload can retry.
             }
         }
-        else
+        else if (!destroyUnattachedDffClump(ownership, clump))
         {
-            using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
-            (void)reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(clump);
+            return -8;
         }
 
         ownership.clump_attached = false;
@@ -1753,6 +1755,11 @@ extern "C" std::int32_t custom_vehicle_windows_native_unload_vehicle_dff(
         || current_model_info != clone)
     {
         return -3;
+    }
+
+    if (!retryUnattachedDffClumpDestroy(ownership))
+    {
+        return -8;
     }
 
     if (ownership.clump_attached)
