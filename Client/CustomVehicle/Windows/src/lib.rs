@@ -789,19 +789,11 @@ fn reserve_or_find_txd_slot(
 
     let mut txd_pool_slot = -1;
     let mut txd_resource_id = -1;
-    if unsafe {
-        custom_vehicle_native_txd_slot_registry_find(
-            registry,
-            custom_model_id,
-            &mut txd_pool_slot,
-            &mut txd_resource_id,
-        )
-    } == 1
-    {
-        return Ok((txd_pool_slot, txd_resource_id));
-    }
-
     let mut callback_context = NativeTxdSlotCallbackContext { custom_model_id };
+
+    // Reserve is idempotent for an active mapping and rejects a retired mapping.
+    // A plain find() would still return a retired mapping and could accidentally
+    // let a new asset load reuse a slot whose native teardown is incomplete.
     let status = unsafe {
         custom_vehicle_native_txd_slot_registry_reserve(
             registry,
