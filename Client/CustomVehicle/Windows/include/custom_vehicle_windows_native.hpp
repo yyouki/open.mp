@@ -42,6 +42,43 @@ std::int32_t custom_vehicle_windows_native_is_model_info_slot_vacant(
     std::int32_t native_model_slot) noexcept;
 
 /*
+ * Creates a heap-owned CVehicleModelInfo clone in one already-reserved native
+ * model-info slot. The clone source must be a valid stock vehicle model in
+ * 400-611, and the custom model's backend-owned TXD must already be loaded with
+ * its temporary loader reference held.
+ *
+ * The clone keeps the source vehicle's collision-model pointer, clears the
+ * collision-ownership bit, resets mutable RenderWare/vehicle-structure fields,
+ * and holds a CBaseModelInfo::AddRef on the source until destruction. It is
+ * published to CModelInfo::ms_modelInfoPtrs only after every preflight passes.
+ *
+ * This stage does not parse a DFF or attach a clump. Returns 1 when newly
+ * created, 2 when the same owned clone already exists, 0 when the slot/source/
+ * TXD is not ready or the slot is occupied, -1 for invalid IDs, -2 for an
+ * unsafe executable/memory profile, and -3 for an ownership/layout mismatch.
+ * Must run on the verified Windows x86 GTA game thread.
+ */
+std::int32_t custom_vehicle_windows_native_create_vehicle_model_info(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot,
+    std::int32_t base_model_id) noexcept;
+
+/*
+ * Destroys a model-info clone created by this backend only while it has no
+ * RenderWare clump and no CVehicleStructure attached. It removes the published
+ * model-info pointer, releases the pinned source-model reference, and frees the
+ * clone. It never destroys a clump or a shared collision model.
+ *
+ * Returns 1 after complete/idempotent teardown, 0 while a later stage still
+ * owns resources or cleanup cannot be proven safe, -1 for invalid IDs,
+ * -2 for an unsafe executable/memory profile, and -3 for ownership mismatch.
+ * Must run on the verified Windows x86 GTA game thread.
+ */
+std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept;
+
+/*
  * Read-only preflight for GTA's CVehicleStructure pool initialized by
  * CVehicleModelInfo::SetupCommonData (expected capacity 50).
  *
