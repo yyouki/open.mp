@@ -672,6 +672,46 @@ bool readVehicleStructurePool(
 }
 } // namespace
 
+namespace
+{
+bool isModelStreamingInfoInitialized(std::int32_t native_model_slot) noexcept
+{
+    if (native_model_slot < 0
+        || native_model_slot >= StreamingInfoEntryCount)
+    {
+        return false;
+    }
+
+    const auto offset =
+        static_cast<std::size_t>(native_model_slot) * sizeof(StreamingInfoProbeLayout);
+    if (offset > std::numeric_limits<std::uintptr_t>::max() - StreamingInfoTableAddress)
+    {
+        return false;
+    }
+
+    const auto* info_address =
+        reinterpret_cast<const void*>(StreamingInfoTableAddress + offset);
+    if (!isCommittedReadableRange(info_address, sizeof(StreamingInfoProbeLayout)))
+    {
+        return false;
+    }
+
+    StreamingInfoProbeLayout info {};
+    std::memcpy(&info, info_address, sizeof(info));
+    return info.next_index == -1
+        && info.previous_index == -1
+        && info.next_index_on_cd == -1
+        && info.flags == 0u
+        && info.image_id == 0u
+        && info.cd_offset == 0u
+        && info.cd_size == 0u
+        && info.load_state == StreamingLoadStateNotLoaded
+        && info.reserved[0] == 0u
+        && info.reserved[1] == 0u
+        && info.reserved[2] == 0u;
+}
+} // namespace
+
 extern "C" std::int32_t custom_vehicle_windows_native_is_model_info_slot_vacant(
     std::int32_t native_model_slot) noexcept
 {
@@ -702,7 +742,15 @@ extern "C" std::int32_t custom_vehicle_windows_native_is_model_info_slot_vacant(
 
     void* model_info = nullptr;
     std::memcpy(&model_info, slot_address, sizeof(model_info));
-    return model_info == nullptr ? 1 : 0;
+    if (model_info != nullptr)
+    {
+        return 0;
+    }
+
+    // The same numeric ID indexes CStreamingInfo. A null model-info pointer is
+    // not vacant if streaming still has archive metadata, list links, flags, or
+    // a pending/loaded state for this slot.
+    return isModelStreamingInfoInitialized(native_model_slot) ? 1 : 0;
 }
 
 extern "C" std::int32_t custom_vehicle_windows_native_get_vehicle_structure_pool_status(
