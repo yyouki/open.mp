@@ -569,6 +569,27 @@ unsafe extern "C" fn native_txd_slot_vacancy_callback(
     .unwrap_or(0)
 }
 
+fn find_txd_slot_mapping(
+    registry: *const CustomVehicleNativeTxdSlotRegistry,
+    custom_model_id: i32,
+) -> Option<(i32, i32)> {
+    if registry.is_null() {
+        return None;
+    }
+
+    let mut txd_pool_slot = -1;
+    let mut txd_resource_id = -1;
+    let found = unsafe {
+        custom_vehicle_native_txd_slot_registry_find(
+            registry,
+            custom_model_id,
+            &mut txd_pool_slot,
+            &mut txd_resource_id,
+        )
+    };
+    (found == 1).then_some((txd_pool_slot, txd_resource_id))
+}
+
 fn execute_txd_slot_operation(
     context: &BridgeContext,
     request: TxdSlotOperationRequest,
@@ -611,20 +632,12 @@ fn execute_txd_slot_operation(
             }
         }
         TxdSlotOperationKind::Release => {
-            let mut txd_pool_slot = -1;
-            let mut txd_resource_id = -1;
-            if unsafe {
-                custom_vehicle_native_txd_slot_registry_find(
-                    registry,
-                    request.custom_model_id,
-                    &mut txd_pool_slot,
-                    &mut txd_resource_id,
-                )
-            } != 1
-            {
+            let Some((txd_pool_slot, txd_resource_id)) =
+                find_txd_slot_mapping(registry, request.custom_model_id)
+            else {
                 result.status = 0;
                 return result;
-            }
+            };
 
             if unsafe {
                 custom_vehicle_native_txd_slot_registry_retire(
@@ -667,6 +680,33 @@ fn execute_txd_slot_operation(
                     Some(native_txd_slot_vacancy_callback),
                     ptr::null_mut(),
                 )
+            };
+            result.txd_pool_slot = txd_pool_slot;
+            result.txd_resource_id = txd_resource_id;
+        }
+        TxdSlotOperationKind::ReleaseLoaderReference
+        | TxdSlotOperationKind::AbortMemoryLoad => {
+            let Some((txd_pool_slot, txd_resource_id)) =
+                find_txd_slot_mapping(registry, request.custom_model_id)
+            else {
+                result.status = 0;
+                return result;
+            };
+
+            result.status = unsafe {
+                match request.kind {
+                    TxdSlotOperationKind::ReleaseLoaderReference => {
+                        custom_vehicle_windows_native_release_txd_loader_reference(
+                            request.custom_model_id,
+                        )
+                    }
+                    TxdSlotOperationKind::AbortMemoryLoad => {
+                        custom_vehicle_windows_native_abort_txd_memory_load(
+                            request.custom_model_id,
+                        )
+                    }
+                    TxdSlotOperationKind::Allocate | TxdSlotOperationKind::Release => -1,
+                }
             };
             result.txd_pool_slot = txd_pool_slot;
             result.txd_resource_id = txd_resource_id;
