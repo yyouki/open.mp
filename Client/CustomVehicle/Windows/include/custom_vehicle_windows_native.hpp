@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #if !defined(_WIN32) || !defined(_M_IX86)
@@ -56,6 +57,44 @@ std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
  */
 std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
     std::int32_t txd_pool_slot) noexcept;
+
+
+/*
+ * Parses one verified TXD byte buffer into a slot allocated by this backend.
+ * Must run synchronously inside the verified GTA SA 1.0 US x86 game-thread
+ * callback. The caller owns the buffer and must keep it stable until return.
+ *
+ * Returns 1 when loaded with a backend-owned loader reference, 2 when the
+ * same TXD is already loaded, 3 when parsing left a dictionary that is tracked
+ * for explicit abort, 0 for an invalid/occupied slot or malformed TXD,
+ * -1 for invalid arguments, -2 for an unsafe native profile/layout, and
+ * -3 for a backend ownership/reference-state mismatch.
+ */
+std::int32_t custom_vehicle_windows_native_load_txd_from_memory(
+    std::int32_t custom_model_id,
+    const std::uint8_t* txd_bytes,
+    std::size_t txd_size) noexcept;
+
+/*
+ * Drops the loader's temporary reference after model-info/clump references
+ * have been established. Requires at least one remaining native owner after
+ * the decrement; it refuses to trigger final streaming teardown.
+ * Returns 1 on success, 0 when references are not yet safe to transfer,
+ * and negative values for invalid/unsafe state.
+ */
+std::int32_t custom_vehicle_windows_native_release_txd_loader_reference(
+    std::int32_t custom_model_id) noexcept;
+
+/*
+ * Aborts a partially/fully loaded TXD while the backend still owns its sole
+ * loader reference. It calls CTxdStore::RemoveRef so GTA's streaming removal
+ * path destroys the dictionary and balances any parent reference, then frees
+ * the now-empty pool entry. Never use this while model/clump references exist.
+ * Returns 1 after full teardown, 0 when ownership/refcounts are not exclusive,
+ * and negative values for invalid/unsafe state.
+ */
+std::int32_t custom_vehicle_windows_native_abort_txd_memory_load(
+    std::int32_t custom_model_id) noexcept;
 
 #ifdef __cplusplus
 }
