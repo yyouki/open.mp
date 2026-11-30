@@ -63,11 +63,12 @@ if(BUILD_TESTING)
 endif()
 
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-	# Compile-time GTA SA 1.0 US native vehicle layout evidence for the x86 ASI.
-	# This target performs no native calls and links no game addresses.
+	# Compile-time GTA SA 1.0 US native layouts for the x86 ASI.
+	# These targets perform no native calls and link no game addresses.
 	add_library(custom_vehicle_native_layout_check OBJECT
 		${CMAKE_CURRENT_SOURCE_DIR}/../Windows/tests/native_vehicle_model_info_layout_check.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/../Windows/tests/native_txd_pool_allocator_check.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/../Windows/tests/native_txd_stream_layout_check.cpp
 	)
 	target_include_directories(custom_vehicle_native_layout_check
 		PRIVATE
