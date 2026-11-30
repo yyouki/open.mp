@@ -31,6 +31,17 @@ inline constexpr std::uintptr_t RwStreamCloseAddress = 0x007ECE20u;
 inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
 inline constexpr std::uintptr_t BaseModelInfoAddRefAddress = 0x004C4BA0u;
 inline constexpr std::uintptr_t BaseModelInfoRemoveRefAddress = 0x004C4BB0u;
+inline constexpr std::uintptr_t BaseModelInfoDeleteCollisionModelAddress = 0x004C4C40u;
+inline constexpr std::uintptr_t TxdStorePushCurrentTxdAddress = 0x007316A0u;
+inline constexpr std::uintptr_t TxdStorePopCurrentTxdAddress = 0x007316B0u;
+inline constexpr std::uintptr_t TxdStoreSetCurrentTxdAddress = 0x007319C0u;
+inline constexpr std::uintptr_t CollisionPluginSetModelInfoAddress = 0x0041B350u;
+inline constexpr std::uintptr_t VehicleModelInfoUseCommonTxdCallbackAddress = 0x004C75A0u;
+inline constexpr std::uintptr_t VehicleModelInfoStopCommonTxdCallbackAddress = 0x004C75C0u;
+inline constexpr std::uintptr_t RpClumpStreamReadAddress = 0x0074B420u;
+inline constexpr std::uintptr_t RpClumpDestroyAddress = 0x0074A310u;
+inline constexpr std::uintptr_t VehicleModelInfoSetClumpAddress = 0x004C95C0u;
+inline constexpr std::uintptr_t VehicleModelInfoDeleteRwObjectAddress = 0x004C9890u;
 inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -132,6 +143,9 @@ struct BackendVehicleModelInfoOwnership
     std::int32_t base_model_id = -1;
     void* source_model_info = nullptr;
     bool source_reference_held = false;
+    std::uint32_t shared_collision_model = 0u;
+    std::uint16_t shared_collision_flags = 0u;
+    bool clump_attached = false;
     custom_vehicle::gta_sa::VehicleModelInfoLayout* clone = nullptr;
 };
 
@@ -455,7 +469,29 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, BaseModelInfoAddRefAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, BaseModelInfoRemoveRefAddress);
+            *nt_headers, first_section, section_count, BaseModelInfoRemoveRefAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BaseModelInfoDeleteCollisionModelAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStorePushCurrentTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStorePopCurrentTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreSetCurrentTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, CollisionPluginSetModelInfoAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoUseCommonTxdCallbackAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoStopCommonTxdCallbackAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, RpClumpStreamReadAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, RpClumpDestroyAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoSetClumpAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1098,6 +1134,13 @@ extern "C" std::int32_t custom_vehicle_windows_native_create_vehicle_model_info(
     ownership.base_model_id = base_model_id;
     ownership.source_model_info = source_model_info;
     ownership.source_reference_held = true;
+    ownership.shared_collision_model = clone->clump_model_info.base.collision_model;
+    ownership.shared_collision_flags = static_cast<std::uint16_t>(
+        clone->clump_model_info.base.flags
+        & (custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
+            | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag
+            | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag));
+    ownership.clump_attached = false;
     ownership.clone = clone;
 
     return 1;
