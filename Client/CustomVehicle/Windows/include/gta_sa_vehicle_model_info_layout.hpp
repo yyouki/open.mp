@@ -70,9 +70,10 @@ struct StreamingInfoLayout
 // The fixed 0x20-byte CBaseModelInfo prefix of CVehicleModelInfo.
 // Bit 5 is bDoWeOwnTheColModel; bit 11 is the ClumpModelInfo
 // bOwnsCollisionModel flag that gates collision deletion during DeleteRwObject.
+inline constexpr std::uint16_t BaseModelInfoDontWriteZBufferFlag = 1u << 3;
 inline constexpr std::uint16_t BaseModelInfoOwnsCollisionModelFlag = 1u << 5;
-inline constexpr std::uint16_t ClumpModelInfoOwnsLoadedCollisionFlag = 1u << 11;
 inline constexpr std::uint16_t BaseModelInfoIsLodFlag = 1u << 7;
+inline constexpr std::uint16_t ClumpModelInfoOwnsLoadedCollisionFlag = 1u << 11;
 
 struct BaseModelInfoLayout
 {
