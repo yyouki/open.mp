@@ -55,6 +55,7 @@ const RPC_INIT_GAME: u8 = 139;
 const STREAM_IN_VEHICLE_BITS: usize = 63 * 8;
 const MIN_CUSTOM_VEHICLE_MODEL_ID: i32 = 30_001;
 const MAX_CUSTOM_VEHICLE_MODEL_ID: i32 = 32_767;
+const NATIVE_TXD_SLOT_RETIRING: i32 = -9;
 
 // SA-MP's RakNet fork packet identifiers (from its bundled PacketEnumerations.h).
 const PACKET_CONNECTION_ATTEMPT_FAILED: u8 = 29;
@@ -1183,6 +1184,20 @@ fn process_pending_txd_load(context: &BridgeContext) {
 
     let mut result = load_txd_for_model(context, custom_model_id, request.bytes.as_slice());
     result.checksum = request.checksum;
+
+    if result.status == NATIVE_TXD_SLOT_RETIRING {
+        // A prior session/explicit release still owns the retiring mapping.
+        // Keep this verified buffer and retry only after the game-thread cleanup
+        // queue has had a chance to confirm teardown and release the registry.
+        request.model_ids.push_front(custom_model_id);
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .finish(request, true, result);
+        context.txd_load_queue_changed.notify_all();
+        return;
+    }
 
     if result.status == 1 || result.status == 2 {
         request.loaded_model_ids.push(custom_model_id);
