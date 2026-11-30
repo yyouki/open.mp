@@ -366,6 +366,52 @@ The pinned MTA implementation demonstrates reading a DFF from a memory buffer:
    plugin's current-model context and the common-vehicle-TXD state before
    parsing; restore both contexts on success and failure.
 
+The reverse-engineered GTA SA 1.0 US `CFileLoader::LoadClumpFile(stream, modelIndex)`
+path at `0x5372D0` confirms the complete vehicle-specific sequence:
+
+1. Resolve the already-published `CClumpModelInfo` from the native model slot
+   and determine whether it is `MODEL_INFO_VEHICLE`.
+2. For vehicles, call `CCollisionPlugin::SetModelInfo(modelInfo)`
+   (`0x41B350`) and `CVehicleModelInfo::UseCommonVehicleTexDicationary()`
+   before parsing. The latter saves the active RenderWare texture-find callback
+   and installs the common-vehicle callback, including vehicle/remap texture
+   lookup behavior.
+3. Call `RpClumpStreamRead` (`0x74B420`) while both contexts are active.
+   The clump collision plugin stream callback (`0x41B1D0`) obtains its target
+   through `CCollisionPlugin::ms_currentModel` and can install a newly read
+   `CColModel` on that object.
+4. Restore the collision context with `SetModelInfo(nullptr)` and restore the
+   previous texture-find callback with `StopUsingCommonVehicleTexDicationary()`
+   immediately after the read, including when the read returns null.
+5. Only after a non-null clump is returned, call the vehicle model-info's
+   virtual `SetClump` path. On a vehicle this reaches
+   `CVehicleModelInfo::SetClump` (`0x4C95C0`), which creates the visual
+   structure and applies vehicle-specific callbacks, hierarchy IDs and
+   render pipelines.
+
+This is not optional scaffolding: parsing a vehicle DFF without the collision
+plugin context can direct embedded collision data to a null or stale
+`ms_currentModel`; omitting the common-vehicle texture callback changes how
+vehicle materials/remap textures resolve. A future memory-buffer DFF reader
+must scope both contexts with exception-/early-return-safe restoration and
+must not publish/attach the clump until the entire stream read succeeds.
+
+The server's protocol model IDs (`30001-32767`) are not native
+`CModelInfo` table indices. The pinned `CModelInfo::ms_modelInfoPtrs` table
+contains exactly 20,000 pointers at `0x00A9B0C8`, so direct indexing with a
+protocol ID would be out of bounds. The shared
+`VehicleModelSlotRegistry` deliberately maps those protocol IDs to a
+separate native model-info slot in `612-19999`, checking native vacancy before
+reservation. This model-info slot is also distinct from the TXD pool slot and
+the TXD streaming resource ID; the three namespaces must never be conflated.
+
+Source references for this confirmed load path:
+- [CFileLoader.cpp, LoadClumpFile](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/FileLoader.cpp)
+- [CollisionPlugin.cpp](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Plugins/CollisionPlugin/CollisionPlugin.cpp)
+- [VehicleModelInfo.cpp](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Models/VehicleModelInfo.cpp)
+- [ClumpModelInfo.cpp](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Models/ClumpModelInfo.cpp)
+- [ModelInfo.h](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Models/ModelInfo.h)
+
 The corresponding TXD chunk is `0x16`. The MTA reference
 [`CRenderWareSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CRenderWareSA.cpp)
 shows the buffer-backed TXD and DFF stream path. The project must implement
