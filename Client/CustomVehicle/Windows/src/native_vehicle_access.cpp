@@ -22,6 +22,8 @@ inline constexpr std::uintptr_t TxdStoreRemoveTxdSlotAddress = 0x00731CD0u;
 inline constexpr std::uintptr_t TxdStoreAddRefAddress = 0x00731A00u;
 inline constexpr std::uintptr_t TxdStoreRemoveRefAddress = 0x00731A30u;
 inline constexpr std::uintptr_t TxdStoreLoadTxdAddress = 0x00731DD0u;
+inline constexpr std::uintptr_t TxdStoreRemoveTxdAddress = 0x00731E90u;
+inline constexpr std::uintptr_t CStreamingRemoveModelAddress = 0x004089A0u;
 inline constexpr std::uintptr_t RwStreamOpenAddress = 0x007ECEF0u;
 inline constexpr std::uintptr_t RwStreamCloseAddress = 0x007ECE20u;
 inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
@@ -393,6 +395,10 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
             *nt_headers, first_section, section_count, TxdStoreRemoveRefAddress)
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, TxdStoreLoadTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreRemoveTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, CStreamingRemoveModelAddress)
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, RwStreamOpenAddress)
         && isExecutableImageFunction(
