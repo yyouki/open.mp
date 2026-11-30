@@ -1291,7 +1291,8 @@ fn process_pending_txd_load(context: &BridgeContext) {
         result.status = -10;
     }
 
-    let should_retry = result.status == 0 || result.status == 3;
+    let should_retry = (result.status == 0 || result.status == 3)
+        && request.connection_generation == context.connection_generation.load(Ordering::Acquire);
     context
         .txd_load_queue
         .lock()
