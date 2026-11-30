@@ -586,8 +586,21 @@ impl TxdLoadQueueState {
             .iter()
             .map(|request| request.bytes.len())
             .sum::<usize>();
+        let partially_loaded_models = self
+            .requests
+            .iter()
+            .flat_map(|request| request.loaded_model_ids.iter().copied())
+            .collect::<Vec<_>>();
+
         self.requests.clear();
         self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
+
+        // A requeued request may already own native TXDs for earlier model IDs
+        // even though the shared transfer has not reached its final ACK yet.
+        // Preserve those IDs for game-thread teardown before dropping the request.
+        for model_id in partially_loaded_models {
+            self.queue_cleanup(model_id, false);
+        }
         self.schedule_loaded_model_cleanup();
     }
 }
@@ -3692,14 +3705,14 @@ mod tests {
             expected_size: 4,
             connection_generation: 7,
             bytes: Arc::new(vec![1, 2, 3, 4]),
-            model_ids: vec![30_125].into(),
-            loaded_model_ids: Vec::new(),
+            model_ids: vec![30_126].into(),
+            loaded_model_ids: vec![30_125],
         });
 
         queue.clear_waiting();
         assert!(queue.requests.is_empty());
         assert!(queue.loaded_models.is_empty());
-        assert_eq!(queue.cleanup_requests.len(), 2);
+        assert_eq!(queue.cleanup_requests.len(), 3);
         assert_eq!(
             queue.take_cleanup(),
             Some(PendingTxdCleanup {
@@ -3711,6 +3724,13 @@ mod tests {
             queue.take_cleanup(),
             Some(PendingTxdCleanup {
                 custom_model_id: 30_124,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_125,
                 native_teardown_complete: false,
             })
         );
