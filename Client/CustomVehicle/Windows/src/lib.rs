@@ -1261,10 +1261,16 @@ impl BridgeContext {
     }
 
     fn clear_waiting_txd_loads(&self) {
-        self.txd_load_queue
+        let mut queue = self
+            .txd_load_queue
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear_waiting();
+            .unwrap_or_else(|error| error.into_inner());
+
+        // Advance the generation under the same lock used to publish loaded
+        // models. This makes disconnect cleanup atomic with load completion.
+        self.connection_generation.fetch_add(1, Ordering::AcqRel);
+        queue.clear_waiting();
+        drop(queue);
         self.txd_load_queue_changed.notify_all();
     }
 }
@@ -2162,14 +2168,12 @@ fn outgoing_worker(
         while let Ok(event) = connection_events.try_recv() {
             match event {
                 ConnectionEvent::GameInitialized => {
-                    context.connection_generation.fetch_add(1, Ordering::AcqRel);
                     context.clear_pending_vehicles();
                     context.clear_waiting_txd_loads();
                     init_game_seen = true;
                     disconnect_latched = false;
                 }
                 ConnectionEvent::Disconnected => {
-                    context.connection_generation.fetch_add(1, Ordering::AcqRel);
                     context.clear_pending_vehicles();
                     context.clear_waiting_txd_loads();
                     init_game_seen = false;
@@ -2206,7 +2210,6 @@ fn outgoing_worker(
                 session_active = true;
             }
         } else if !connected && session_active {
-            context.connection_generation.fetch_add(1, Ordering::AcqRel);
             context.clear_pending_vehicles();
             context.clear_waiting_txd_loads();
             unsafe { custom_vehicle_adapter_end_connection(adapter) };
