@@ -819,6 +819,405 @@ extern "C" std::int32_t custom_vehicle_windows_native_get_vehicle_structure_pool
     return 1;
 }
 
+namespace
+{
+std::size_t customVehicleModelOwnershipIndex(std::int32_t custom_model_id) noexcept
+{
+    return static_cast<std::size_t>(custom_model_id - FirstCustomVehicleModelId);
+}
+
+bool readModelInfoPointer(
+    std::int32_t native_model_slot,
+    void*& output_model_info,
+    bool require_writable_slot) noexcept
+{
+    output_model_info = nullptr;
+    if (native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return false;
+    }
+
+    constexpr std::uintptr_t table_base =
+        custom_vehicle::gta_sa::ModelInfoPointerTableAddress;
+    const auto offset = static_cast<std::uintptr_t>(native_model_slot) * sizeof(void*);
+    if (offset > std::numeric_limits<std::uintptr_t>::max() - table_base)
+    {
+        return false;
+    }
+
+    void* const entry_address = reinterpret_cast<void*>(table_base + offset);
+    const bool accessible = require_writable_slot
+        ? isCommittedWritableRange(entry_address, sizeof(void*))
+        : isCommittedReadableRange(entry_address, sizeof(void*));
+    if (!accessible)
+    {
+        return false;
+    }
+
+    std::memcpy(&output_model_info, entry_address, sizeof(output_model_info));
+    return true;
+}
+
+bool readVehicleBaseModelInfo(
+    std::int32_t base_model_id,
+    custom_vehicle::gta_sa::VehicleModelInfoLayout*& output_model_info,
+    std::uint16_t& output_reference_count) noexcept
+{
+    output_model_info = nullptr;
+    output_reference_count = 0;
+
+    // The custom vehicle manifest permits a stock vehicle model as the clone source.
+    if (base_model_id < 400 || base_model_id > 611)
+    {
+        return false;
+    }
+
+    void* source_address = nullptr;
+    if (!readModelInfoPointer(base_model_id, source_address, false)
+        || source_address == nullptr
+        || !isCommittedReadableRange(
+            source_address, sizeof(custom_vehicle::gta_sa::VehicleModelInfoLayout)))
+    {
+        return false;
+    }
+
+    auto* source = static_cast<custom_vehicle::gta_sa::VehicleModelInfoLayout*>(source_address);
+    custom_vehicle::gta_sa::VehicleModelInfoLayout snapshot {};
+    std::memcpy(&snapshot, source, sizeof(snapshot));
+
+    const auto& model_base = snapshot.clump_model_info.base;
+    if (model_base.vtable != custom_vehicle::gta_sa::VehicleModelInfoVTableAddress
+        || snapshot.vehicle_type < 0
+        || snapshot.vehicle_type >= 12
+        || model_base.reference_count == std::numeric_limits<std::uint16_t>::max()
+        || model_base.renderware_object == 0u
+        || model_base.collision_model == 0u
+        || snapshot.vehicle_structure == nullptr
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(model_base.renderware_object)),
+            1u)
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(model_base.collision_model)),
+            1u)
+        || !isCommittedReadableRange(snapshot.vehicle_structure, sizeof(custom_vehicle::gta_sa::VehicleStructureLayout)))
+    {
+        return false;
+    }
+
+    const std::int16_t source_txd_slot = model_base.texture_dictionary_index;
+    if (source_txd_slot < 0 || source_txd_slot >= TxdPoolSlotCount)
+    {
+        return false;
+    }
+
+    TxdPoolLayout txd_pool {};
+    TxdDefProbeLayout source_txd {};
+    if (!readValidatedTxdPool(txd_pool)
+        || (static_cast<const std::uint8_t*>(txd_pool.slot_states)[source_txd_slot] & PoolSlotEmptyMask) != 0u
+        || !readTxdSlotDefinition(txd_pool, source_txd_slot, source_txd)
+        || source_txd.rw_dictionary == 0u
+        || source_txd.reference_count <= 0
+        || !isTxdStreamingInfoLoadedFromMemory(source_txd_slot))
+    {
+        return false;
+    }
+
+    output_model_info = source;
+    output_reference_count = model_base.reference_count;
+    return true;
+}
+
+bool customModelHasLoadedTxd(
+    std::int32_t custom_model_id,
+    std::int32_t& output_txd_pool_slot) noexcept
+{
+    output_txd_pool_slot = -1;
+    BackendTxdSlotOwnership* ownership = nullptr;
+    if (!findBackendTxdSlot(custom_model_id, output_txd_pool_slot, ownership)
+        || ownership == nullptr
+        || !ownership->owned
+        || ownership->custom_model_id != custom_model_id
+        || !ownership->loaded
+        || !ownership->loader_reference_held)
+    {
+        return false;
+    }
+
+    TxdPoolLayout pool {};
+    TxdDefProbeLayout definition {};
+    return readValidatedTxdPool(pool)
+        && readTxdSlotDefinition(pool, output_txd_pool_slot, definition)
+        && definition.name_hash == ownership->name_hash
+        && definition.rw_dictionary != 0u
+        && definition.reference_count >= 1
+        && definition.parent_index == -1
+        && isTxdStreamingInfoLoadedFromMemory(output_txd_pool_slot);
+}
+} // namespace
+
+extern "C" std::int32_t custom_vehicle_windows_native_create_vehicle_model_info(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot,
+    std::int32_t base_model_id) noexcept
+{
+    if (custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot
+        || base_model_id < 400
+        || base_model_id > 611)
+    {
+        return -1;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    auto& ownership =
+        AllocatedVehicleModelInfoByThisBackend[customVehicleModelOwnershipIndex(custom_model_id)];
+    if (ownership.owned)
+    {
+        void* current_model_info = nullptr;
+        if (ownership.custom_model_id == custom_model_id
+            && ownership.native_model_slot == native_model_slot
+            && ownership.base_model_id == base_model_id
+            && ownership.source_reference_held
+            && ownership.clone != nullptr
+            && ownership.source_model_info != nullptr
+            && readModelInfoPointer(native_model_slot, current_model_info, false)
+            && current_model_info == ownership.clone)
+        {
+            return 2;
+        }
+        return -3;
+    }
+
+    if (custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot) != 1)
+    {
+        return 0;
+    }
+
+    std::int32_t txd_pool_slot = -1;
+    if (!customModelHasLoadedTxd(custom_model_id, txd_pool_slot))
+    {
+        return 0;
+    }
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout* source_model_info = nullptr;
+    std::uint16_t source_reference_count = 0;
+    if (!readVehicleBaseModelInfo(base_model_id, source_model_info, source_reference_count))
+    {
+        return 0;
+    }
+
+    auto* clone = new (std::nothrow) custom_vehicle::gta_sa::VehicleModelInfoLayout {};
+    if (clone == nullptr)
+    {
+        return 0;
+    }
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout source_snapshot {};
+    std::memcpy(&source_snapshot, source_model_info, sizeof(source_snapshot));
+    if (!custom_vehicle::gta_sa::prepareVehicleModelInfoClone(
+            source_snapshot,
+            static_cast<std::int16_t>(txd_pool_slot),
+            *clone))
+    {
+        delete clone;
+        return -3;
+    }
+
+    // Give the new registry entry a distinct model-name key; all other vehicle
+    // properties remain copied from the selected stock base model.
+    char custom_model_name[32] {};
+    const int name_length = std::snprintf(
+        custom_model_name,
+        sizeof(custom_model_name),
+        "CV_%d",
+        custom_model_id);
+    if (name_length <= 0 || static_cast<std::size_t>(name_length) >= sizeof(custom_model_name))
+    {
+        delete clone;
+        return -3;
+    }
+
+    using GetUppercaseKeyFunction = std::uint32_t (__cdecl*)(const char*);
+    const auto get_uppercase_key =
+        reinterpret_cast<GetUppercaseKeyFunction>(KeyGenGetUppercaseKeyAddress);
+    clone->clump_model_info.base.model_name_hash = get_uppercase_key(custom_model_name);
+
+    using ModelInfoReferenceFunction = void (__thiscall*)(void*);
+    const auto add_model_reference =
+        reinterpret_cast<ModelInfoReferenceFunction>(BaseModelInfoAddRefAddress);
+    const auto remove_model_reference =
+        reinterpret_cast<ModelInfoReferenceFunction>(BaseModelInfoRemoveRefAddress);
+
+    add_model_reference(source_model_info);
+    custom_vehicle::gta_sa::VehicleModelInfoLayout source_after_add {};
+    std::memcpy(&source_after_add, source_model_info, sizeof(source_after_add));
+    const auto expected_source_reference_count =
+        static_cast<std::uint16_t>(source_reference_count + 1u);
+    if (source_after_add.clump_model_info.base.reference_count != expected_source_reference_count)
+    {
+        remove_model_reference(source_model_info);
+        delete clone;
+        return -3;
+    }
+
+    // Re-check both native table and streaming metadata immediately before publishing.
+    if (custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot) != 1)
+    {
+        remove_model_reference(source_model_info);
+        delete clone;
+        return 0;
+    }
+
+    void* table_entry = nullptr;
+    if (!readModelInfoPointer(native_model_slot, table_entry, true) || table_entry != nullptr)
+    {
+        remove_model_reference(source_model_info);
+        delete clone;
+        return -2;
+    }
+
+    constexpr std::uintptr_t table_base =
+        custom_vehicle::gta_sa::ModelInfoPointerTableAddress;
+    const auto table_offset = static_cast<std::uintptr_t>(native_model_slot) * sizeof(void*);
+    if (table_offset > std::numeric_limits<std::uintptr_t>::max() - table_base)
+    {
+        remove_model_reference(source_model_info);
+        delete clone;
+        return -2;
+    }
+
+    auto* table_entry_address = reinterpret_cast<void*>(table_base + table_offset);
+    std::memcpy(table_entry_address, &clone, sizeof(clone));
+
+    ownership.owned = true;
+    ownership.custom_model_id = custom_model_id;
+    ownership.native_model_slot = native_model_slot;
+    ownership.base_model_id = base_model_id;
+    ownership.source_model_info = source_model_info;
+    ownership.source_reference_count_before = source_reference_count;
+    ownership.source_reference_held = true;
+    ownership.clone = clone;
+
+    return 1;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept
+{
+    if (custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return -1;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    auto& ownership =
+        AllocatedVehicleModelInfoByThisBackend[customVehicleModelOwnershipIndex(custom_model_id)];
+    if (!ownership.owned)
+    {
+        void* current_model_info = nullptr;
+        return readModelInfoPointer(native_model_slot, current_model_info, false)
+                && current_model_info == nullptr
+                && isModelStreamingInfoInitialized(native_model_slot)
+            ? 1
+            : 0;
+    }
+
+    if (ownership.custom_model_id != custom_model_id
+        || ownership.native_model_slot != native_model_slot
+        || ownership.clone == nullptr
+        || ownership.source_model_info == nullptr
+        || !ownership.source_reference_held)
+    {
+        return -3;
+    }
+
+    auto* clone = ownership.clone;
+    if (!isCommittedReadableRange(clone, sizeof(*clone)))
+    {
+        return -2;
+    }
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout clone_snapshot {};
+    std::memcpy(&clone_snapshot, clone, sizeof(clone_snapshot));
+    if (clone_snapshot.clump_model_info.base.renderware_object != 0u
+        || clone_snapshot.vehicle_structure != nullptr)
+    {
+        // The later clump/vehicle-structure stage has not been implemented here.
+        // Never free a model-info clone that still owns RenderWare resources.
+        return 0;
+    }
+
+    void* current_model_info = nullptr;
+    if (!readModelInfoPointer(native_model_slot, current_model_info, true)
+        || current_model_info != clone
+        || !isModelStreamingInfoInitialized(native_model_slot))
+    {
+        return 0;
+    }
+
+    void* current_base_model_info = nullptr;
+    if (!readModelInfoPointer(ownership.base_model_id, current_base_model_info, false)
+        || current_base_model_info != ownership.source_model_info
+        || !isCommittedReadableRange(
+            ownership.source_model_info, sizeof(custom_vehicle::gta_sa::VehicleModelInfoLayout)))
+    {
+        return 0;
+    }
+
+    auto* source_model_info =
+        static_cast<custom_vehicle::gta_sa::VehicleModelInfoLayout*>(ownership.source_model_info);
+    custom_vehicle::gta_sa::VehicleModelInfoLayout source_snapshot {};
+    std::memcpy(&source_snapshot, source_model_info, sizeof(source_snapshot));
+    const auto expected_source_reference_count =
+        static_cast<std::uint16_t>(ownership.source_reference_count_before + 1u);
+    if (source_snapshot.clump_model_info.base.reference_count != expected_source_reference_count)
+    {
+        return 0;
+    }
+
+    constexpr std::uintptr_t table_base =
+        custom_vehicle::gta_sa::ModelInfoPointerTableAddress;
+    const auto table_offset = static_cast<std::uintptr_t>(native_model_slot) * sizeof(void*);
+    if (table_offset > std::numeric_limits<std::uintptr_t>::max() - table_base)
+    {
+        return -2;
+    }
+
+    auto* table_entry_address = reinterpret_cast<void*>(table_base + table_offset);
+    void* empty_model_info = nullptr;
+    std::memcpy(table_entry_address, &empty_model_info, sizeof(empty_model_info));
+
+    using ModelInfoReferenceFunction = void (__thiscall*)(void*);
+    const auto remove_model_reference =
+        reinterpret_cast<ModelInfoReferenceFunction>(BaseModelInfoRemoveRefAddress);
+    remove_model_reference(source_model_info);
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout source_after_release {};
+    std::memcpy(&source_after_release, source_model_info, sizeof(source_after_release));
+    const bool reference_restored =
+        source_after_release.clump_model_info.base.reference_count
+        == ownership.source_reference_count_before;
+
+    delete clone;
+    ownership = BackendVehicleModelInfoOwnership {};
+    return reference_restored ? 1 : -3;
+}
+
 extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     std::int32_t gta_vehicle_handle,
     std::int32_t* output_model_id) noexcept
