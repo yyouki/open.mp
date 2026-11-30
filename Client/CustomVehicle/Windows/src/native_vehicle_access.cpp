@@ -2220,6 +2220,60 @@ extern "C" std::int32_t custom_vehicle_windows_native_abort_txd_memory_load(
     return 1;
 }
 
+extern "C" std::int32_t custom_vehicle_windows_native_finalize_released_txd_slot(
+    std::int32_t custom_model_id) noexcept
+{
+    if (custom_model_id < 30001 || custom_model_id > 32767)
+    {
+        return -1;
+    }
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    std::int32_t txd_pool_slot = -1;
+    BackendTxdSlotOwnership* ownership = nullptr;
+    if (!findBackendTxdSlot(custom_model_id, txd_pool_slot, ownership)
+        || ownership == nullptr
+        || !ownership->owned
+        || ownership->custom_model_id != custom_model_id
+        || !ownership->loaded
+        || ownership->loader_reference_held)
+    {
+        return -3;
+    }
+
+    TxdPoolLayout pool {};
+    TxdDefProbeLayout definition {};
+    if (!readValidatedTxdPool(pool)
+        || !readTxdSlotDefinition(pool, txd_pool_slot, definition)
+        || definition.name_hash != ownership->name_hash
+        || definition.rw_dictionary != 0u
+        || definition.reference_count > 0
+        || definition.parent_index != -1
+        || !isTxdStreamingInfoInitialized(txd_pool_slot))
+    {
+        // A clump/base-model reference still exists, or CStreaming::RemoveModel
+        // has not completed. Keep the slot and registry mapping unavailable.
+        return 0;
+    }
+
+    // CTxdStore::RemoveRef's final reference calls CStreaming::RemoveModel,
+    // which destroys the dictionary and resets CStreamingInfo but leaves the
+    // TxdDef pool entry allocated. Only now is RemoveTxdSlot safe.
+    using RemoveTxdSlotFunction = void (__cdecl*)(std::int32_t);
+    reinterpret_cast<RemoveTxdSlotFunction>(TxdStoreRemoveTxdSlotAddress)(txd_pool_slot);
+
+    if (custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) != 1)
+    {
+        return 0;
+    }
+
+    *ownership = BackendTxdSlotOwnership{};
+    return 1;
+}
+
 extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
     std::int32_t txd_pool_slot) noexcept
 {
