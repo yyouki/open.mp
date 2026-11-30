@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
 
 namespace
 {
@@ -28,6 +29,8 @@ inline constexpr std::uintptr_t CStreamingRemoveModelAddress = 0x004089A0u;
 inline constexpr std::uintptr_t RwStreamOpenAddress = 0x007ECEF0u;
 inline constexpr std::uintptr_t RwStreamCloseAddress = 0x007ECE20u;
 inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
+inline constexpr std::uintptr_t BaseModelInfoAddRefAddress = 0x004C4BA0u;
+inline constexpr std::uintptr_t BaseModelInfoRemoveRefAddress = 0x004C4BB0u;
 inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -116,8 +119,27 @@ struct BackendTxdSlotOwnership
     bool loader_reference_held = false;
 };
 
-// Accessed only by the verified game-thread allocator/rollback callbacks.
+inline constexpr std::int32_t FirstCustomVehicleModelId = 30001;
+inline constexpr std::int32_t LastCustomVehicleModelId = 32767;
+inline constexpr std::size_t CustomVehicleModelCount =
+    static_cast<std::size_t>(LastCustomVehicleModelId - FirstCustomVehicleModelId + 1);
+
+struct BackendVehicleModelInfoOwnership
+{
+    bool owned = false;
+    std::int32_t custom_model_id = -1;
+    std::int32_t native_model_slot = -1;
+    std::int32_t base_model_id = -1;
+    void* source_model_info = nullptr;
+    std::uint16_t source_reference_count_before = 0;
+    bool source_reference_held = false;
+    custom_vehicle::gta_sa::VehicleModelInfoLayout* clone = nullptr;
+};
+
+// Native ownership ledgers are accessed only by the verified GTA game thread.
 std::array<BackendTxdSlotOwnership, TxdPoolSlotCount> AllocatedTxdSlotsByThisBackend {};
+std::array<BackendVehicleModelInfoOwnership, CustomVehicleModelCount>
+    AllocatedVehicleModelInfoByThisBackend {};
 
 static_assert(sizeof(TxdPoolLayout) == 0x14u);
 static_assert(offsetof(TxdPoolLayout, storage) == 0x00u);
@@ -430,7 +452,11 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, RwStreamCloseAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, KeyGenGetUppercaseKeyAddress);
+            *nt_headers, first_section, section_count, KeyGenGetUppercaseKeyAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BaseModelInfoAddRefAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BaseModelInfoRemoveRefAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
