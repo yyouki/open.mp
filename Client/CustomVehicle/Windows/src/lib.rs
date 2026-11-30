@@ -738,6 +738,13 @@ fn execute_txd_slot_operation(
                 return result;
             }
 
+            // Try the native loaded-TXD abort first. It succeeds only while
+            // this backend still owns the sole loader reference; otherwise the
+            // empty-slot rollback below remains a no-op and vacancy stays false.
+            let _abort_result = unsafe {
+                custom_vehicle_windows_native_abort_txd_memory_load(request.custom_model_id)
+            };
+
             // This helper either rolls back an empty entry or confirms that a
             // completed native teardown already removed it and clears our ledger.
             let rollback_or_confirm = unsafe {
