@@ -2486,6 +2486,205 @@ pub extern "system" fn CustomVehicleWindows_RequestTxdSlotRelease(
     }
 }
 
+/// Queue release of the temporary loader reference after the model-info/clump
+/// has acquired its own TXD references. Native code refuses to drop the final ref.
+/// Returns 1 when queued, 0 when busy/unavailable, or -1 for an invalid model ID.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_RequestTxdLoaderReferenceRelease(
+    custom_model_id: i32,
+) -> i32 {
+    if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+        .contains(&custom_model_id)
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if state.shutting_down {
+        return 0;
+    }
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    if context.stopping.load(Ordering::Acquire)
+        || !context.native_tick_registered.load(Ordering::Acquire)
+        || context.txd_slot_registry.load(Ordering::Acquire).is_null()
+    {
+        return 0;
+    }
+
+    let mut operations = context
+        .txd_slot_operations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if operations.enqueue(TxdSlotOperationRequest {
+        kind: TxdSlotOperationKind::ReleaseLoaderReference,
+        custom_model_id,
+    }) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Queue an abort for a TXD load that still has only its backend loader reference.
+/// Do not call this after model-info or clump references have been acquired.
+/// Returns 1 when queued, 0 when busy/unavailable, or -1 for an invalid model ID.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_RequestTxdMemoryLoadAbort(
+    custom_model_id: i32,
+) -> i32 {
+    if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+        .contains(&custom_model_id)
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if state.shutting_down {
+        return 0;
+    }
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    if context.stopping.load(Ordering::Acquire)
+        || !context.native_tick_registered.load(Ordering::Acquire)
+        || context.txd_slot_registry.load(Ordering::Acquire).is_null()
+    {
+        return 0;
+    }
+
+    let mut operations = context
+        .txd_slot_operations
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if operations.enqueue(TxdSlotOperationRequest {
+        kind: TxdSlotOperationKind::AbortMemoryLoad,
+        custom_model_id,
+    }) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Copy and queue the TXD bytes for a registered custom vehicle manifest.
+/// The caller must keep txd_bytes readable for txd_size bytes until this function
+/// returns. The function copies the buffer; no caller pointer is retained.
+/// Requires a TXD slot reservation to have completed first.
+///
+/// Returns 1 when queued, 0 when busy/unavailable, -1 for invalid ID/data/manifest,
+/// -2 when no TXD slot mapping exists yet, and -3 when the bounded copy cannot allocate.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CustomVehicleWindows_RequestTxdMemoryLoad(
+    custom_model_id: i32,
+    txd_bytes: *const u8,
+    txd_size: usize,
+) -> i32 {
+    if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+        .contains(&custom_model_id)
+        || txd_bytes.is_null()
+        || txd_size == 0
+        || txd_size > MAX_ASSET_BYTES
+        || txd_size > u32::MAX as usize
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    if state.shutting_down {
+        return 0;
+    }
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    if context.stopping.load(Ordering::Acquire)
+        || !context.native_tick_registered.load(Ordering::Acquire)
+    {
+        return 0;
+    }
+
+    let adapter = context.adapter();
+    let Some(manifest) = find_registered_vehicle_manifest(adapter, custom_model_id) else {
+        return -1;
+    };
+
+    if manifest.model_type != 3 || manifest.txd_size as usize != txd_size {
+        return -1;
+    }
+
+    // The pointer validity is the caller's unsafe contract. Copy before returning
+    // so the game-thread parser never depends on memory owned by an external caller.
+    let source_bytes = unsafe { slice::from_raw_parts(txd_bytes, txd_size) };
+    if crc32(source_bytes) != manifest.txd_checksum
+        || !has_valid_txd_chunk_envelope(source_bytes)
+    {
+        return -1;
+    }
+
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if find_txd_slot_mapping(registry, custom_model_id).is_none() {
+        return -2;
+    }
+
+    let mut owned_bytes = Vec::new();
+    if owned_bytes.try_reserve_exact(txd_size).is_err() {
+        return -3;
+    }
+    owned_bytes.extend_from_slice(source_bytes);
+
+    let mut loads = context
+        .txd_memory_loads
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if loads.enqueue(TxdMemoryLoadRequest {
+        custom_model_id,
+        bytes: owned_bytes,
+    }) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Read the last TXD memory-load result. Returns 1 with outputs written,
+/// 0 while no completed result exists, or -1 for null output pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CustomVehicleWindows_TxdMemoryLoadResult(
+    custom_model_id: *mut i32,
+    status: *mut i32,
+    txd_pool_slot: *mut i32,
+    txd_resource_id: *mut i32,
+) -> i32 {
+    if custom_model_id.is_null()
+        || status.is_null()
+        || txd_pool_slot.is_null()
+        || txd_resource_id.is_null()
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    let loads = context
+        .txd_memory_loads
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Some(result) = loads.result else {
+        return 0;
+    };
+
+    unsafe {
+        *custom_model_id = result.custom_model_id;
+        *status = result.status;
+        *txd_pool_slot = result.txd_pool_slot;
+        *txd_resource_id = result.txd_resource_id;
+    }
+    1
+}
+
 /// Read the last completed TXD operation. Returns 1 with all outputs written,
 /// 0 while there is no completed result, or -1 for null output pointers.
 #[unsafe(no_mangle)]
@@ -2521,6 +2720,8 @@ pub unsafe extern "system" fn CustomVehicleWindows_TxdSlotOperationResult(
         *operation_kind = match result.kind {
             TxdSlotOperationKind::Allocate => 1,
             TxdSlotOperationKind::Release => 2,
+            TxdSlotOperationKind::ReleaseLoaderReference => 3,
+            TxdSlotOperationKind::AbortMemoryLoad => 4,
         };
         *custom_model_id = result.custom_model_id;
         *status = result.status;
