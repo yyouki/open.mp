@@ -645,6 +645,13 @@ loader:
    discarded. If an active load completes after the adapter session has ended,
    the adapter rejects completion and the native loader reference is aborted;
    cleanup failure leaves the mapping retired.
+7. Successfully acknowledged TXD models remain recorded as native
+   loader-owned resources until the multiplayer session ends. Disconnect and
+   reinitialization advance a session generation under the TXD queue lock,
+   invalidate stale active work, and schedule these loaded models for
+   game-thread abort/teardown. The cleanup queue retries incomplete teardown
+   without releasing the portable mapping. ASI shutdown remains blocked while
+   cleanup is pending or any TXD registry mapping remains reserved.
 
 CustomVehicleWindows_TxdLoadQueueSize and
 CustomVehicleWindows_TxdLoadOperationResult expose copied diagnostic state
