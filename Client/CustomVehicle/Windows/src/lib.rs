@@ -511,6 +511,12 @@ impl TxdLoadQueueState {
         Some(request)
     }
 
+    fn allow_next_transfer(&mut self) {
+        // Keep processing=true for buffer accounting, but stop deduplicating
+        // the just-completed checksum before the server can enqueue a replay.
+        self.active_checksum = None;
+    }
+
     fn finish(
         &mut self,
         request: PendingTxdLoadRequest,
@@ -1068,20 +1074,47 @@ fn process_pending_txd_load(context: &BridgeContext) {
         return;
     }
 
+    {
+        let queue = context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        request
+            .model_ids
+            .retain(|model_id| !queue.loaded_models.contains(model_id));
+    }
+
     let Some(custom_model_id) = request.model_ids.pop_front() else {
-        let cleanup_succeeded = abort_loaded_txd_models(context, &request.loaded_model_ids);
+        // Every matching model was loaded by an earlier transfer in this
+        // connection. Still complete the server's newly queued transfer so
+        // its request/ACK state machine can advance without loading twice.
+        let adapter = context.adapter();
+        let completed = !adapter.is_null()
+            && unsafe {
+                custom_vehicle_adapter_complete_asset(
+                    adapter,
+                    ASSET_TYPE_TXD,
+                    request.checksum,
+                    request.bytes.as_ptr(),
+                    request.bytes.len(),
+                )
+            } != 0;
+
+        let mut queue = context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let same_generation =
+            request.connection_generation == context.connection_generation.load(Ordering::Acquire);
         let result = TxdLoadOperationResult {
             checksum: request.checksum,
             custom_model_id: -1,
-            status: if cleanup_succeeded { -12 } else { -10 },
+            status: if completed && same_generation { 2 } else if same_generation { -13 } else { -15 },
             txd_pool_slot: -1,
             txd_resource_id: -1,
         };
-        context
-            .txd_load_queue
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .finish(request, false, result);
+        queue.finish(request, false, result);
+        drop(queue);
         context.txd_load_queue_changed.notify_all();
         return;
     };
@@ -1112,6 +1145,31 @@ fn process_pending_txd_load(context: &BridgeContext) {
                 result.status = -15;
             }
         } else {
+            {
+                let mut queue = context
+                    .txd_load_queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if request.connection_generation
+                    != context.connection_generation.load(Ordering::Acquire)
+                {
+                    drop(queue);
+                    if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+                        result.status = -10;
+                    } else {
+                        result.status = -15;
+                    }
+                    context
+                        .txd_load_queue
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .finish(request, false, result);
+                    context.txd_load_queue_changed.notify_all();
+                    return;
+                }
+                queue.allow_next_transfer();
+            }
+
             let adapter = context.adapter();
             let completed = !adapter.is_null()
                 && unsafe {
