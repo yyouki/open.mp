@@ -214,6 +214,7 @@ unsafe extern "C" {
         gta_vehicle_handle: i32,
         output_model_id: *mut i32,
     ) -> i32;
+    fn custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot: i32) -> i32;
 
     fn custom_vehicle_pending_vehicle_queue_create() -> *mut CustomVehiclePendingVehicleQueue;
     fn custom_vehicle_pending_vehicle_queue_destroy(
@@ -282,6 +283,10 @@ fn is_expected_base_vehicle_model(actual_model_id: i32, expected_base_model_id: 
     (400..=611).contains(&expected_base_model_id) && actual_model_id == expected_base_model_id
 }
 
+fn is_valid_txd_pool_slot(slot: i32) -> bool {
+    (0..5000).contains(&slot)
+}
+
 fn has_native_game_state(version: SampClientSdkClientVersion) -> bool {
     matches!(
         version,
@@ -319,6 +324,8 @@ struct BridgeContext {
     pending_vehicle_id_on_game_thread: AtomicU32,
     pending_vehicle_gta_handle_on_game_thread: AtomicI32,
     pending_vehicle_native_model_id_on_game_thread: AtomicI32,
+    txd_pool_slot_probe_request: AtomicI32,
+    txd_pool_slot_probe_result: AtomicI32,
     stopping: AtomicBool,
 }
 
@@ -456,9 +463,24 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
-        // Invalidate the previous tick's probe before publishing a new snapshot.
+        // Invalidate the previous tick's vehicle probe before publishing a new snapshot.
         context.clear_pending_vehicle_probe();
         context.game_thread_tick_count.fetch_add(1, Ordering::Relaxed);
+
+        // TXD pool reads are deferred from arbitrary callers to this verified
+        // game-thread callback. Only one slot request can be pending at a time.
+        let requested_txd_slot = context
+            .txd_pool_slot_probe_request
+            .swap(-1, Ordering::AcqRel);
+        if is_valid_txd_pool_slot(requested_txd_slot) {
+            let probe_result = unsafe {
+                custom_vehicle_windows_native_is_txd_slot_vacant(requested_txd_slot)
+            };
+            context
+                .txd_pool_slot_probe_result
+                .store(probe_result, Ordering::Release);
+        }
+
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
             context
@@ -659,6 +681,8 @@ fn initialize() {
         pending_vehicle_id_on_game_thread: AtomicU32::new(0),
         pending_vehicle_gta_handle_on_game_thread: AtomicI32::new(-1),
         pending_vehicle_native_model_id_on_game_thread: AtomicI32::new(-1),
+        txd_pool_slot_probe_request: AtomicI32::new(-1),
+        txd_pool_slot_probe_result: AtomicI32::new(-1),
         stopping: AtomicBool::new(false),
     });
 
@@ -1729,6 +1753,44 @@ pub extern "system" fn CustomVehicleWindows_PendingVehicleModelIdOnGameThread() 
         .unwrap_or(-1)
 }
 
+/// Queues a read-only CTxdPool/CStreamingInfo vacancy probe for the next game tick.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_RequestTxdPoolSlotProbe(slot: i32) -> i32 {
+    if !is_valid_txd_pool_slot(slot) {
+        return 0;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    if context.stopping.load(Ordering::Acquire)
+        || !context.native_tick_registered.load(Ordering::Acquire)
+    {
+        return 0;
+    }
+
+    // Clear a previous result before publishing a new request. The single-slot
+    // CAS prevents concurrent callers from overwriting an unprocessed request.
+    context.txd_pool_slot_probe_result.store(-1, Ordering::Release);
+    context
+        .txd_pool_slot_probe_request
+        .compare_exchange(-1, slot, Ordering::AcqRel, Ordering::Acquire)
+        .map(|_| 1)
+        .unwrap_or(0)
+}
+
+/// Returns the last TXD slot probe result, or -1 while no result is available.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_TxdPoolSlotProbeResult() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.txd_pool_slot_probe_result.load(Ordering::Acquire))
+        .unwrap_or(-1)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn CustomVehicleWindows_ModelCount() -> usize {
     let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -1927,7 +1989,8 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 #[cfg(test)]
 mod tests {
     use super::{
-        cache_path, crc32, is_expected_base_vehicle_model, custom_vehicle_pending_vehicle_queue_cancel,
+        cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
+        custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
         custom_vehicle_pending_vehicle_queue_pop, custom_vehicle_pending_vehicle_queue_size,
@@ -2032,6 +2095,14 @@ mod tests {
         ] {
             assert!(super::supports_network_version(version));
         }
+    }
+
+    #[test]
+    fn txd_pool_probe_rejects_slots_outside_the_native_pool() {
+        assert!(is_valid_txd_pool_slot(0));
+        assert!(is_valid_txd_pool_slot(4999));
+        assert!(!is_valid_txd_pool_slot(-1));
+        assert!(!is_valid_txd_pool_slot(5000));
     }
 
     #[test]
