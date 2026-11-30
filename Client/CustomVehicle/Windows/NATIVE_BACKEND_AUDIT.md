@@ -555,3 +555,63 @@ Android requires a separate native backend for the actual Android GTA
 multiplayer client and its RenderWare/AML environment. The existing JNI
 libraries compiling for four ABIs proves only that the portable bridge builds;
 it does not provide a usable Android game-thread hook or native vehicle loader.
+
+
+## Guarded in-memory TXD loader primitive
+
+The Windows x86 native layer now contains an internal memory-buffer TXD loader
+for slots created by this backend. It is **not yet wired to the Rust request
+queue or download worker**, so this addition does not automatically load
+downloaded model assets and does not enable vehicle rendering.
+
+The helper accepts a model ID plus a caller-owned byte buffer and performs
+these checks on the verified GTA SA 1.0 US game thread:
+
+1. Validate the model ID, non-empty buffer, 512 MiB bound, readable memory
+   range, and the outer TXD RenderWare chunk envelope.
+2. Recheck the strict executable profile and every newly used native function
+   address: `RwStreamOpen` (`0x7ECEF0`), `RwStreamClose` (`0x7ECE20`),
+   `CTxdStore::LoadTxd` (`0x731DD0`), `CTxdStore::AddRef` (`0x731A00`),
+   and `CTxdStore::RemoveRef` (`0x731A30`).
+3. Find the slot recorded for this exact custom model ID and require the
+   backend's unique TXD name hash, null dictionary, zero references, no parent,
+   and initialized paired streaming record.
+4. Build the audited 12-byte `RwStreamMemory` (`position=0`,
+   `nSize=buffer_size`, `memBlock=buffer`), open a
+   `rwSTREAMMEMORY/rwSTREAMREAD` stream, call `CTxdStore::LoadTxd`, and
+   always close the stream before the caller may release the buffer.
+5. Only after a dictionary exists, set the matching
+   `CStreamingInfo::load_state` to `LOADSTATE_LOADED` and acquire one
+   explicit backend loader reference through `CTxdStore::AddRef`.
+
+That loaded-state write is necessary: `CTxdStore::LoadTxd` itself does not
+update `CStreamingInfo`, while the final `CTxdStore::RemoveRef` relies on
+`CStreaming::RemoveModel` to see a loaded TXD and invoke
+`CTxdStore::RemoveTxd`. This is the path that destroys the dictionary and
+balances a TXD parent reference. Do not directly destroy a loaded dictionary
+or call `RemoveTxdSlot` before streaming teardown.
+
+The backend tracks the model ID, TXD name hash, loaded state, and whether the
+loader reference is still held:
+
+- `custom_vehicle_windows_native_load_txd_from_memory`: returns 1 for a
+  successful load, 2 for an idempotent repeat, 3 when a dictionary exists but
+  the load needs explicit abort, 0 for invalid/occupied input, and negative
+  values for invalid arguments, unsafe profile, or ownership mismatch.
+- `custom_vehicle_windows_native_release_txd_loader_reference`: releases
+  only the temporary loader reference and requires at least two references
+  first, so it cannot accidentally trigger final teardown. The model-info and
+  clump must already own their references.
+- `custom_vehicle_windows_native_abort_txd_memory_load`: allowed only when
+  the loader owns the sole reference. It calls `CTxdStore::RemoveRef`, lets
+  GTA's streaming path destroy the dictionary and parent link, verifies the
+  empty streaming record, then frees the slot.
+- `custom_vehicle_windows_native_rollback_empty_txd_slot`: now refuses to
+  run while the loader reference is still held. After normal model/clump
+  teardown, it can remove the empty slot only after native vacancy checks pass.
+
+The caller's input buffer must remain stable and immutable until the function
+returns. The helper never stores the input pointer. The Rust API, verified
+download-cache handoff, model-info reference acquisition, and runtime GTA
+process testing remain outstanding; compile/CI success is not proof of runtime
+loader correctness.
