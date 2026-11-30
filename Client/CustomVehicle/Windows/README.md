@@ -90,9 +90,10 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
 - Registers an optional game-thread callback through the pinned `modkit-sdk`
   service when the exact GTA SA 1.0 US native profile is available. The callback
   validates the host-issued scope, records a tick counter, samples the pending
-  vehicle queue length, and processes at most one manual TXD registry operation
-  or one verified TXD load per tick. Native pool writes and RenderWare parsing
-  remain restricted to the pinned Windows x86 helpers.
+  vehicle queue length, and processes at most one manual TXD registry operation,
+  one pending TXD cleanup, or one verified TXD load per tick. Native pool writes,
+  RenderWare parsing, and teardown remain restricted to the pinned Windows x86
+  helpers.
 - Peeks (copies, never pops) the oldest pending RPC 164 record, maps its SA-MP
   vehicle ID through `SampPoolService::vehicle_handle`, and verifies the returned
   GTA handle with `GtaSaService::entity_exists` in the callback-scoped context.
