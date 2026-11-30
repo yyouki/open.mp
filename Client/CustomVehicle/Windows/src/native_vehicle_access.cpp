@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <custom_vehicle_windows_native.hpp>
+#include <custom_vehicle_windows_rw_stream.hpp>
 #include <custom_vehicle_windows_txd_pool.hpp>
 
 #include <array>
@@ -18,6 +19,13 @@ inline constexpr std::uintptr_t GtaSa10UsImageBase = 0x00400000u;
 inline constexpr std::uintptr_t CpoolsGetVehicleAddress = 0x0054FFF0u;
 inline constexpr std::uintptr_t TxdStoreAddTxdSlotAddress = 0x00731C80u;
 inline constexpr std::uintptr_t TxdStoreRemoveTxdSlotAddress = 0x00731CD0u;
+inline constexpr std::uintptr_t TxdStoreAddRefAddress = 0x00731A00u;
+inline constexpr std::uintptr_t TxdStoreRemoveRefAddress = 0x00731A30u;
+inline constexpr std::uintptr_t TxdStoreLoadTxdAddress = 0x00731DD0u;
+inline constexpr std::uintptr_t TxdStoreRemoveTxdAddress = 0x00731E90u;
+inline constexpr std::uintptr_t CStreamingRemoveModelAddress = 0x004089A0u;
+inline constexpr std::uintptr_t RwStreamOpenAddress = 0x007ECEF0u;
+inline constexpr std::uintptr_t RwStreamCloseAddress = 0x007ECE20u;
 inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -83,11 +91,16 @@ inline constexpr std::int32_t TxdPoolSlotCount = 5000;
 inline constexpr std::int32_t StreamingInfoEntryCount = 26316;
 inline constexpr std::uint8_t PoolSlotEmptyMask = 0x80u;
 inline constexpr std::uint8_t StreamingLoadStateNotLoaded = 0u;
+inline constexpr std::uint8_t StreamingLoadStateLoaded = 1u;
+inline constexpr std::size_t MaximumTxdMemoryBytes = 512u * 1024u * 1024u;
 
 struct BackendTxdSlotOwnership
 {
-    bool owned;
-    std::uint32_t name_hash;
+    bool owned = false;
+    std::uint32_t name_hash = 0u;
+    std::int32_t custom_model_id = -1;
+    bool loaded = false;
+    bool loader_reference_held = false;
 };
 
 // Accessed only by the verified game-thread allocator/rollback callbacks.
@@ -377,6 +390,20 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, TxdStoreRemoveTxdSlotAddress)
         && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreAddRefAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreRemoveRefAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreLoadTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreRemoveTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, CStreamingRemoveModelAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, RwStreamOpenAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, RwStreamCloseAddress)
+        && isExecutableImageFunction(
             *nt_headers, first_section, section_count, KeyGenGetUppercaseKeyAddress);
 }
 
@@ -416,8 +443,11 @@ bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
     return true;
 }
 
-bool isTxdStreamingInfoInitialized(std::int32_t txd_pool_slot) noexcept
+bool getTxdStreamingInfoAddress(
+    std::int32_t txd_pool_slot,
+    StreamingInfoProbeLayout*& output) noexcept
 {
+    output = nullptr;
     if (txd_pool_slot < 0 || txd_pool_slot >= TxdPoolSlotCount)
     {
         return false;
@@ -436,9 +466,20 @@ bool isTxdStreamingInfoInitialized(std::int32_t txd_pool_slot) noexcept
         return false;
     }
 
-    const auto streaming_info_address =
-        reinterpret_cast<const void*>(StreamingInfoTableAddress + streaming_offset);
+    auto* streaming_info_address = reinterpret_cast<void*>(StreamingInfoTableAddress + streaming_offset);
     if (!isCommittedWritableRange(streaming_info_address, sizeof(StreamingInfoProbeLayout)))
+    {
+        return false;
+    }
+
+    output = static_cast<StreamingInfoProbeLayout*>(streaming_info_address);
+    return true;
+}
+
+bool isTxdStreamingInfoInitialized(std::int32_t txd_pool_slot) noexcept
+{
+    StreamingInfoProbeLayout* streaming_info_address = nullptr;
+    if (!getTxdStreamingInfoAddress(txd_pool_slot, streaming_info_address))
     {
         return false;
     }
@@ -453,6 +494,26 @@ bool isTxdStreamingInfoInitialized(std::int32_t txd_pool_slot) noexcept
         && streaming_info.cd_offset == 0u
         && streaming_info.cd_size == 0u
         && streaming_info.load_state == StreamingLoadStateNotLoaded;
+}
+
+bool isTxdStreamingInfoLoadedFromMemory(std::int32_t txd_pool_slot) noexcept
+{
+    StreamingInfoProbeLayout* streaming_info_address = nullptr;
+    if (!getTxdStreamingInfoAddress(txd_pool_slot, streaming_info_address))
+    {
+        return false;
+    }
+
+    StreamingInfoProbeLayout streaming_info {};
+    std::memcpy(&streaming_info, streaming_info_address, sizeof(streaming_info));
+    return streaming_info.next_index == -1
+        && streaming_info.previous_index == -1
+        && streaming_info.next_index_on_cd == -1
+        && streaming_info.flags == 0u
+        && streaming_info.image_id == 0u
+        && streaming_info.cd_offset == 0u
+        && streaming_info.cd_size == 0u
+        && streaming_info.load_state == StreamingLoadStateLoaded;
 }
 
 bool readTxdSlotDefinition(
@@ -491,6 +552,26 @@ std::int32_t findNextFreeTxdPoolSlot(const TxdPoolLayout& pool) noexcept
         [slot_states](std::int32_t index) noexcept {
             return (slot_states[index] & PoolSlotEmptyMask) != 0u;
         });
+}
+
+bool findBackendTxdSlot(
+    std::int32_t custom_model_id,
+    std::int32_t& output_txd_pool_slot,
+    BackendTxdSlotOwnership*& output_ownership) noexcept
+{
+    output_txd_pool_slot = -1;
+    output_ownership = nullptr;
+    for (std::int32_t slot = 0; slot < TxdPoolSlotCount; ++slot)
+    {
+        auto& ownership = AllocatedTxdSlotsByThisBackend[static_cast<std::size_t>(slot)];
+        if (ownership.owned && ownership.custom_model_id == custom_model_id)
+        {
+            output_txd_pool_slot = slot;
+            output_ownership = &ownership;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool isAllocatedTxdSlotEmptyAndSafe(
@@ -656,7 +737,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
     // the returned TxdDef. Only now is rollback ownership recorded.
     AllocatedTxdSlotsByThisBackend[allocated_slot_index] = BackendTxdSlotOwnership{
         true,
-        expected_name_hash
+        expected_name_hash,
+        custom_model_id,
+        false,
+        false
     };
     if (allocated_slot != candidate_slot)
     {
@@ -667,6 +751,287 @@ extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
     }
 
     *output_txd_pool_slot = allocated_slot;
+    return 1;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_load_txd_from_memory(
+    std::int32_t custom_model_id,
+    const std::uint8_t* txd_bytes,
+    std::size_t txd_size) noexcept
+{
+    if (custom_model_id < 30001
+        || custom_model_id > 32767
+        || txd_bytes == nullptr
+        || txd_size == 0u
+        || txd_size > MaximumTxdMemoryBytes
+        || txd_size > std::numeric_limits<std::uint32_t>::max()
+        || !isCommittedReadableRange(txd_bytes, txd_size))
+    {
+        return -1;
+    }
+
+    if (!custom_vehicle::gta_sa::rw::hasValidTxdChunkEnvelope(txd_bytes, txd_size))
+    {
+        return 0;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    std::int32_t txd_pool_slot = -1;
+    BackendTxdSlotOwnership* ownership = nullptr;
+    if (!findBackendTxdSlot(custom_model_id, txd_pool_slot, ownership)
+        || ownership == nullptr)
+    {
+        return -3;
+    }
+
+    if (ownership->loaded)
+    {
+        TxdPoolLayout pool {};
+        TxdDefProbeLayout definition {};
+        if (!ownership->loader_reference_held
+            || !readValidatedTxdPool(pool)
+            || !readTxdSlotDefinition(pool, txd_pool_slot, definition)
+            || definition.name_hash != ownership->name_hash
+            || definition.rw_dictionary == 0u
+            || definition.reference_count < 1
+            || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
+        {
+            return -3;
+        }
+        return 2; // Idempotent duplicate request for the same loaded TXD.
+    }
+
+    TxdPoolLayout pool {};
+    if (!readValidatedTxdPool(pool))
+    {
+        return -2;
+    }
+
+    const auto slot_index = static_cast<std::size_t>(txd_pool_slot);
+    if (slot_index >= AllocatedTxdSlotsByThisBackend.size()
+        || !ownership->owned
+        || ownership->custom_model_id != custom_model_id
+        || ownership->loader_reference_held)
+    {
+        return -3;
+    }
+
+    const auto* slot_states = static_cast<const std::uint8_t*>(pool.slot_states);
+    TxdDefProbeLayout before {};
+    if ((slot_states[txd_pool_slot] & PoolSlotEmptyMask) != 0u
+        || !readTxdSlotDefinition(pool, txd_pool_slot, before)
+        || before.rw_dictionary != 0u
+        || before.reference_count != 0
+        || before.parent_index != -1
+        || before.name_hash != ownership->name_hash
+        || !isTxdStreamingInfoInitialized(txd_pool_slot))
+    {
+        return -3;
+    }
+
+    StreamingInfoProbeLayout* streaming_info = nullptr;
+    if (!getTxdStreamingInfoAddress(txd_pool_slot, streaming_info))
+    {
+        return -2;
+    }
+
+    using RwStreamOpenFunction = void* (__cdecl*)(std::uint32_t, std::uint32_t, const void*);
+    using RwStreamCloseFunction = int (__cdecl*)(void*, void*);
+    using LoadTxdFunction = bool (__cdecl*)(std::int32_t, void*);
+    using AddTxdReferenceFunction = void (__cdecl*)(std::int32_t);
+
+    auto rw_stream_open = reinterpret_cast<RwStreamOpenFunction>(RwStreamOpenAddress);
+    auto rw_stream_close = reinterpret_cast<RwStreamCloseFunction>(RwStreamCloseAddress);
+    auto load_txd = reinterpret_cast<LoadTxdFunction>(TxdStoreLoadTxdAddress);
+    auto add_txd_reference = reinterpret_cast<AddTxdReferenceFunction>(TxdStoreAddRefAddress);
+
+    custom_vehicle::gta_sa::rw::StreamMemoryLayout memory_stream {
+        0u,
+        static_cast<std::uint32_t>(txd_size),
+        const_cast<std::uint8_t*>(txd_bytes)
+    };
+    void* stream = rw_stream_open(
+        custom_vehicle::gta_sa::rw::StreamTypeMemory,
+        custom_vehicle::gta_sa::rw::StreamAccessRead,
+        &memory_stream);
+    if (stream == nullptr)
+    {
+        return 0;
+    }
+
+    const bool parsed = load_txd(txd_pool_slot, stream);
+    (void)rw_stream_close(stream, nullptr); // Always close the stream before releasing the caller's buffer.
+
+    TxdDefProbeLayout after_parse {};
+    if (!readTxdSlotDefinition(pool, txd_pool_slot, after_parse)
+        || after_parse.name_hash != ownership->name_hash
+        || after_parse.parent_index != -1)
+    {
+        return -3;
+    }
+
+    if (after_parse.rw_dictionary == 0u)
+    {
+        // A failed read with no dictionary has no RenderWare object to retire.
+        return parsed ? -3 : 0;
+    }
+
+    // CTxdStore::LoadTxd creates the dictionary and sets up any TXD parent.
+    // CStreaming::RemoveModel only invokes CTxdStore::RemoveTxd when the
+    // corresponding resource is marked LOADED, so publish this state before
+    // acquiring the backend's explicit loader reference.
+    streaming_info->load_state = StreamingLoadStateLoaded;
+    add_txd_reference(txd_pool_slot);
+
+    TxdDefProbeLayout after_reference {};
+    if (!readTxdSlotDefinition(pool, txd_pool_slot, after_reference)
+        || after_reference.rw_dictionary == 0u
+        || after_reference.reference_count < 1
+        || after_reference.parent_index != -1
+        || after_reference.name_hash != ownership->name_hash
+        || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
+    {
+        // The dictionary remains tracked as loaded. Do not free the slot here;
+        // an explicit abort must use CTxdStore::RemoveRef/CStreaming::RemoveModel.
+        ownership->loaded = true;
+        ownership->loader_reference_held = true;
+        return 3;
+    }
+
+    ownership->loaded = true;
+    ownership->loader_reference_held = true;
+    return parsed ? 1 : 3;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_release_txd_loader_reference(
+    std::int32_t custom_model_id) noexcept
+{
+    if (custom_model_id < 30001 || custom_model_id > 32767)
+    {
+        return -1;
+    }
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    std::int32_t txd_pool_slot = -1;
+    BackendTxdSlotOwnership* ownership = nullptr;
+    if (!findBackendTxdSlot(custom_model_id, txd_pool_slot, ownership)
+        || ownership == nullptr
+        || !ownership->owned
+        || !ownership->loaded
+        || !ownership->loader_reference_held)
+    {
+        return -3;
+    }
+
+    TxdPoolLayout pool {};
+    TxdDefProbeLayout definition {};
+    if (!readValidatedTxdPool(pool)
+        || !readTxdSlotDefinition(pool, txd_pool_slot, definition)
+        || definition.name_hash != ownership->name_hash
+        || definition.rw_dictionary == 0u
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(definition.rw_dictionary)), 1u)
+        || definition.parent_index != -1
+        || definition.reference_count < 2
+        || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
+    {
+        return 0; // Refuse to drop the last reference or touch an unverified dictionary.
+    }
+
+    using RemoveTxdReferenceFunction = void (__cdecl*)(std::int32_t);
+    const auto remove_txd_reference =
+        reinterpret_cast<RemoveTxdReferenceFunction>(TxdStoreRemoveRefAddress);
+    const auto expected_reference_count =
+        static_cast<std::int16_t>(definition.reference_count - 1);
+    remove_txd_reference(txd_pool_slot);
+
+    TxdDefProbeLayout after_release {};
+    if (!readTxdSlotDefinition(pool, txd_pool_slot, after_release)
+        || after_release.name_hash != ownership->name_hash
+        || after_release.rw_dictionary == 0u
+        || after_release.reference_count != expected_reference_count
+        || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
+    {
+        return -3;
+    }
+
+    ownership->loader_reference_held = false;
+    return 1;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_abort_txd_memory_load(
+    std::int32_t custom_model_id) noexcept
+{
+    if (custom_model_id < 30001 || custom_model_id > 32767)
+    {
+        return -1;
+    }
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    std::int32_t txd_pool_slot = -1;
+    BackendTxdSlotOwnership* ownership = nullptr;
+    if (!findBackendTxdSlot(custom_model_id, txd_pool_slot, ownership)
+        || ownership == nullptr
+        || !ownership->owned
+        || !ownership->loaded
+        || !ownership->loader_reference_held)
+    {
+        return -3;
+    }
+
+    TxdPoolLayout pool {};
+    TxdDefProbeLayout before {};
+    if (!readValidatedTxdPool(pool)
+        || !readTxdSlotDefinition(pool, txd_pool_slot, before)
+        || before.name_hash != ownership->name_hash
+        || before.rw_dictionary == 0u
+        || before.parent_index != -1
+        || before.reference_count != 1
+        || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
+    {
+        return 0; // Model-info/clump references must not exist during abort.
+    }
+
+    using RemoveTxdReferenceFunction = void (__cdecl*)(std::int32_t);
+    const auto remove_txd_reference =
+        reinterpret_cast<RemoveTxdReferenceFunction>(TxdStoreRemoveRefAddress);
+    remove_txd_reference(txd_pool_slot); // Final ref invokes the audited streaming teardown.
+
+    TxdDefProbeLayout after_teardown {};
+    if (!readTxdSlotDefinition(pool, txd_pool_slot, after_teardown)
+        || after_teardown.name_hash != ownership->name_hash
+        || after_teardown.rw_dictionary != 0u
+        || after_teardown.reference_count != 0
+        || after_teardown.parent_index != -1
+        || !isTxdStreamingInfoInitialized(txd_pool_slot))
+    {
+        // Native teardown did not reach a state safe for pool-slot deletion.
+        ownership->loader_reference_held = false;
+        ownership->loaded = false;
+        return 0;
+    }
+
+    using RemoveTxdSlotFunction = void (__cdecl*)(std::int32_t);
+    const auto remove_txd_slot = reinterpret_cast<RemoveTxdSlotFunction>(TxdStoreRemoveTxdSlotAddress);
+    remove_txd_slot(txd_pool_slot);
+    if (custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) != 1)
+    {
+        ownership->loader_reference_held = false;
+        ownership->loaded = false;
+        return 0;
+    }
+
+    *ownership = BackendTxdSlotOwnership{};
     return 1;
 }
 
@@ -685,7 +1050,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
 
     const auto slot_index = static_cast<std::size_t>(txd_pool_slot);
     const auto ownership = AllocatedTxdSlotsByThisBackend[slot_index];
-    if (!ownership.owned)
+    if (!ownership.owned || ownership.loader_reference_held)
     {
         return 0;
     }
