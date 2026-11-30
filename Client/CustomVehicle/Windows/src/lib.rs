@@ -72,6 +72,25 @@ const MAX_PENDING_TXD_LOADS: usize = 4;
 const MAX_PENDING_TXD_LOAD_BYTES: usize = MAX_ASSET_BYTES;
 const ASSET_TYPE_DFF: u8 = 1;
 const ASSET_TYPE_TXD: u8 = 2;
+
+const NATIVE_MODEL_STAGE_RESERVED: u8 = 0;
+const NATIVE_MODEL_STAGE_MODEL_INFO_CREATED: u8 = 1;
+const NATIVE_MODEL_STAGE_ASSETS_REQUESTED: u8 = 2;
+const NATIVE_MODEL_STAGE_ASSETS_LOADED: u8 = 3;
+const NATIVE_MODEL_STAGE_CLUMP_ATTACHED: u8 = 4;
+
+const NATIVE_ASSET_LOAD_FAILED: i32 = 0;
+const NATIVE_ASSET_LOAD_PENDING: i32 = 1;
+const NATIVE_ASSET_LOAD_READY: i32 = 2;
+const NATIVE_ATTACH_FAILED: i32 = 0;
+const NATIVE_ATTACH_READY: i32 = 1;
+const NATIVE_ATTACH_PENDING: i32 = 2;
+
+const NATIVE_MODEL_BACKEND_RELEASED: i32 = 4;
+const NATIVE_MODEL_BACKEND_NOT_FOUND: i32 = 0;
+const NATIVE_MODEL_BACKEND_IN_USE: i32 = -9;
+const NATIVE_MODEL_BACKEND_CLEANUP_PENDING: i32 = -10;
+
 const DOWNLOAD_ATTEMPTS: usize = 3;
 const RETRY_DELAYS: [Duration; DOWNLOAD_ATTEMPTS] = [
     Duration::from_millis(500),
@@ -987,6 +1006,450 @@ unsafe extern "C" fn native_txd_slot_vacancy_callback(
         )
     }))
     .unwrap_or(0)
+}
+
+unsafe extern "C" fn native_model_slot_vacancy_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if user_data.is_null() {
+            return 0;
+        }
+        unsafe { custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot) }
+            .eq(&1) as i32
+    }))
+    .unwrap_or(0)
+}
+
+unsafe extern "C" fn native_model_create_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return 0;
+        }
+        let request = &*model;
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&request.new_id)
+        {
+            return 0;
+        }
+
+        let status = custom_vehicle_windows_native_create_vehicle_model_info(
+            request.new_id,
+            native_model_slot,
+            request.base_id,
+        );
+        i32::from(status == 1 || status == 2)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe extern "C" fn native_model_assets_callback(
+    user_data: *mut c_void,
+    _native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return NATIVE_ASSET_LOAD_FAILED;
+        }
+        let context = &*user_data.cast::<BridgeContext>();
+        let request = &*model;
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&request.new_id)
+        {
+            return NATIVE_ASSET_LOAD_FAILED;
+        }
+
+        let adapter = context.adapter();
+        if adapter.is_null()
+            || custom_vehicle_adapter_is_model_ready(adapter, request.new_id) != 1
+        {
+            return NATIVE_ASSET_LOAD_PENDING;
+        }
+
+        let txd_loaded = context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .loaded_models
+            .contains(&request.new_id);
+        if !txd_loaded {
+            return NATIVE_ASSET_LOAD_PENDING;
+        }
+
+        let generation = context.connection_generation.load(Ordering::Acquire);
+        let dff_queue = context
+            .dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if dff_queue.failed_for_model(request.new_id) {
+            return NATIVE_ASSET_LOAD_FAILED;
+        }
+        if dff_queue.bytes_for_model(request, generation).is_none() {
+            return NATIVE_ASSET_LOAD_PENDING;
+        }
+        NATIVE_ASSET_LOAD_READY
+    }))
+    .unwrap_or(NATIVE_ASSET_LOAD_FAILED)
+}
+
+unsafe extern "C" fn native_model_attach_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return NATIVE_ATTACH_FAILED;
+        }
+        let context = &*user_data.cast::<BridgeContext>();
+        let request = &*model;
+        let generation = context.connection_generation.load(Ordering::Acquire);
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&request.new_id)
+        {
+            return NATIVE_ATTACH_FAILED;
+        }
+
+        let adapter = context.adapter();
+        if adapter.is_null()
+            || custom_vehicle_adapter_is_model_ready(adapter, request.new_id) != 1
+        {
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        let txd_loaded = context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .loaded_models
+            .contains(&request.new_id);
+        if !txd_loaded {
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        let bytes = {
+            let dff_queue = context
+                .dff_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if dff_queue.failed_for_model(request.new_id) {
+                return NATIVE_ATTACH_FAILED;
+            }
+            dff_queue.bytes_for_model(request, generation)
+        };
+        let Some(bytes) = bytes else {
+            return NATIVE_ATTACH_PENDING;
+        };
+
+        // A prior attach attempt may have left a cleanup-pending clump/collision.
+        // Retry its native teardown before parsing a second DFF into the same clone.
+        if custom_vehicle_windows_native_unload_vehicle_dff(
+            request.new_id,
+            native_model_slot,
+        ) != 1
+        {
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        // This callback is invoked only by VehicleModelLifecycleController from
+        // the verified game-thread tick. The Arc keeps the DFF buffer alive until
+        // RpClumpStreamRead and stream close have returned.
+        let status = custom_vehicle_windows_native_load_vehicle_dff_from_memory(
+            request.new_id,
+            native_model_slot,
+            bytes.as_ptr(),
+            bytes.len(),
+        );
+
+        if status == 1 {
+            if context.connection_generation.load(Ordering::Acquire) != generation {
+                let _ = custom_vehicle_windows_native_unload_vehicle_dff(
+                    request.new_id,
+                    native_model_slot,
+                );
+                return NATIVE_ATTACH_FAILED;
+            }
+
+            let mut queue = context
+                .dff_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            queue.mark_attached(request.dff_checksum, generation, request.new_id);
+            drop(queue);
+            context.dff_load_queue_changed.notify_all();
+            return NATIVE_ATTACH_READY;
+        }
+
+        if status == -5 || status == -8 {
+            // Collision/clump rollback is uncertain. Ask the native unload path
+            // to retry; keep the lifecycle stage pending and retain the buffer.
+            let _ = custom_vehicle_windows_native_unload_vehicle_dff(
+                request.new_id,
+                native_model_slot,
+            );
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        if status == 0 {
+            let mut capacity = 0;
+            let mut free_slots = 0;
+            if custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+                &mut capacity,
+                &mut free_slots,
+            ) == 1
+                && free_slots == 0
+            {
+                return NATIVE_ATTACH_PENDING;
+            }
+        }
+
+        context
+            .dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .mark_failed(request.new_id);
+        context.dff_load_queue_changed.notify_all();
+        NATIVE_ATTACH_FAILED
+    }))
+    .unwrap_or(NATIVE_ATTACH_FAILED)
+}
+
+fn release_model_txd_resources(
+    context: &BridgeContext,
+    custom_model_id: i32,
+) -> bool {
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if registry.is_null() {
+        return true;
+    }
+
+    let mut txd_pool_slot = -1;
+    let mut txd_resource_id = -1;
+    let found = unsafe {
+        custom_vehicle_native_txd_slot_registry_find(
+            registry,
+            custom_model_id,
+            &mut txd_pool_slot,
+            &mut txd_resource_id,
+        )
+    } == 1;
+    if !found {
+        return true;
+    }
+
+    if unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) } != 1 {
+        // If the DFF clump already released its own TXD reference, this abort
+        // can fail with "no loader reference"; the independent vacancy check
+        // below decides whether the native streaming teardown is complete.
+        let _ = unsafe {
+            custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
+        };
+    }
+
+    if unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) } != 1 {
+        return false;
+    }
+
+    release_native_txd_slot_mapping(context, custom_model_id)
+}
+
+unsafe extern "C" fn native_model_destroy_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+    completed_stage: u8,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return 0;
+        }
+        let context = &*user_data.cast::<BridgeContext>();
+        let request = &*model;
+
+        // Unload is idempotent for a clone with no clump and retries any
+        // cleanup-pending native DFF/clump state left by an earlier callback.
+        if completed_stage >= NATIVE_MODEL_STAGE_MODEL_INFO_CREATED
+            && custom_vehicle_windows_native_unload_vehicle_dff(
+                request.new_id,
+                native_model_slot,
+            ) != 1
+        {
+            return 0;
+        }
+
+        if custom_vehicle_windows_native_destroy_vehicle_model_info(
+            request.new_id,
+            native_model_slot,
+        ) != 1
+        {
+            return 0;
+        }
+
+        if !release_model_txd_resources(context, request.new_id) {
+            return 0;
+        }
+
+        context
+            .dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .mark_failed(request.new_id);
+        context.dff_load_queue_changed.notify_all();
+
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .loaded_models
+            .retain(|model_id| *model_id != request.new_id);
+
+        1
+    }))
+    .unwrap_or(0)
+}
+
+fn native_vehicle_model_callbacks(
+    context: &BridgeContext,
+) -> CustomVehicleNativeVehicleModelCallbacksV1 {
+    CustomVehicleNativeVehicleModelCallbacksV1 {
+        struct_size: std::mem::size_of::<CustomVehicleNativeVehicleModelCallbacksV1>() as u32,
+        abi_version: 1,
+        user_data: (context as *const BridgeContext).cast_mut().cast(),
+        is_slot_vacant: Some(native_model_slot_vacancy_callback),
+        create_model_info: Some(native_model_create_callback),
+        request_or_poll_vehicle_assets: Some(native_model_assets_callback),
+        attach_vehicle_clump: Some(native_model_attach_callback),
+        destroy_model: Some(native_model_destroy_callback),
+    }
+}
+
+fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
+    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+    if backend.is_null() {
+        return false;
+    }
+
+    let callbacks = native_vehicle_model_callbacks(context);
+    let retiring = context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take_retiring();
+
+    if let Some(custom_model_id) = retiring {
+        let mut native_model_slot = -1;
+        let found = unsafe {
+            custom_vehicle_native_vehicle_model_backend_find(
+                backend,
+                custom_model_id,
+                &mut native_model_slot,
+            )
+        } == 1;
+
+        let status = if found {
+            unsafe {
+                custom_vehicle_native_vehicle_model_backend_retire(
+                    backend,
+                    custom_model_id,
+                    &callbacks,
+                )
+            }
+        } else {
+            NATIVE_MODEL_BACKEND_NOT_FOUND
+        };
+
+        match status {
+            NATIVE_MODEL_BACKEND_RELEASED | NATIVE_MODEL_BACKEND_NOT_FOUND => {
+                // Models that never entered the native model lifecycle can
+                // still own a downloaded TXD slot. Clean that standalone asset.
+                if !found && !release_model_txd_resources(context, custom_model_id) {
+                    context
+                        .vehicle_lifecycle
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .requeue_retiring(custom_model_id);
+                    return true;
+                }
+                context
+                    .vehicle_lifecycle
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .finish_retiring(custom_model_id);
+            }
+            NATIVE_MODEL_BACKEND_IN_USE
+            | NATIVE_MODEL_BACKEND_CLEANUP_PENDING
+            | NATIVE_MODEL_BACKEND_NOT_FOUND - 1
+            | NATIVE_MODEL_BACKEND_NOT_FOUND - 4 => {
+                context
+                    .vehicle_lifecycle
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .requeue_retiring(custom_model_id);
+            }
+            _ => {
+                // Unknown failures remain retired. Do not discard the ID or make
+                // any model-info/TXD slot reusable without a successful cleanup.
+                context
+                    .vehicle_lifecycle
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .requeue_retiring(custom_model_id);
+            }
+        }
+        return true;
+    }
+
+    let adapter = context.adapter();
+    if adapter.is_null() {
+        return false;
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    let mut model_requests = Vec::new();
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } == 1 {
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .register_model(model.new_id);
+            model_requests.push(model);
+        }
+    }
+
+    for model in model_requests {
+        if unsafe { custom_vehicle_adapter_is_model_ready(adapter, model.new_id) } != 1 {
+            continue;
+        }
+        if unsafe { custom_vehicle_native_vehicle_model_backend_is_active(backend, model.new_id) } == 1 {
+            continue;
+        }
+
+        let mut native_model_slot = -1;
+        let status = unsafe {
+            custom_vehicle_native_vehicle_model_backend_activate(
+                backend,
+                &model,
+                1,
+                &callbacks,
+                &mut native_model_slot,
+            )
+        };
+
+        // The controller records Reserved/ModelInfoCreated/AssetsLoaded stages.
+        // One activation attempt per game tick is enough to preserve pool capacity.
+        let _ = status;
+        return true;
+    }
+
+    false
 }
 
 fn execute_txd_slot_operation(
