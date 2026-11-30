@@ -2079,6 +2079,8 @@ fn enqueue_verified_txd_load(
         || job.expected_size == 0
         || bytes.len() != job.expected_size as usize
         || model_ids.is_empty()
+        || !context.native_tick_registered.load(Ordering::Acquire)
+        || context.stopping.load(Ordering::Acquire)
     {
         return false;
     }
@@ -3431,6 +3433,59 @@ mod tests {
         assert_eq!(queue.pending_count(), 0);
         assert_eq!(queue.buffered_bytes, 0);
         assert_eq!(queue.result.unwrap().custom_model_id, 30_124);
+    }
+
+    #[test]
+    fn txd_load_queue_deduplicates_only_within_the_same_session() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.active_checksum = Some((0x1234, 7));
+        assert!(queue.contains_checksum(0x1234, 7));
+        assert!(!queue.contains_checksum(0x1234, 8));
+
+        queue.requests.push_back(PendingTxdLoadRequest {
+            checksum: 0x5678,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_123].into(),
+            loaded_model_ids: Vec::new(),
+        });
+        assert!(queue.contains_checksum(0x5678, 7));
+        assert!(!queue.contains_checksum(0x5678, 8));
+    }
+
+    #[test]
+    fn txd_load_queue_session_reset_schedules_loaded_models_for_cleanup() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.record_loaded_models(&[30_123, 30_124, 30_123]);
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_125].into(),
+            loaded_model_ids: Vec::new(),
+        });
+
+        queue.clear_waiting();
+        assert!(queue.requests.is_empty());
+        assert!(queue.loaded_models.is_empty());
+        assert_eq!(queue.cleanup_requests.len(), 2);
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_123,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_124,
+                native_teardown_complete: false,
+            })
+        );
+        assert!(!queue.has_pending_work());
     }
 
     #[test]
