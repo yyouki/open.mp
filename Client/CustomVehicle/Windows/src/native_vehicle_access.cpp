@@ -1137,7 +1137,8 @@ extern "C" std::int32_t custom_vehicle_windows_native_create_vehicle_model_info(
     ownership.shared_collision_model = clone->clump_model_info.base.collision_model;
     ownership.shared_collision_flags = static_cast<std::uint16_t>(
         clone->clump_model_info.base.flags
-        & (custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
+        & (custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag
+            | custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
             | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag
             | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag));
     ownership.clump_attached = false;
@@ -1590,7 +1591,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
         // sets bIsLod; we add the separate ownership bit for the private model.
         loaded_model_base.flags = static_cast<std::uint16_t>(
             (loaded_model_base.flags
-                & ~custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag)
+                & ~(custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
+                    | custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag))
+            | (ownership.shared_collision_flags
+                & custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag)
             | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag
             | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag);
     }
