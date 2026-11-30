@@ -891,16 +891,10 @@ bool readVehicleBaseModelInfo(
         || snapshot.vehicle_type < 0
         || snapshot.vehicle_type >= 12
         || model_base.reference_count == std::numeric_limits<std::uint16_t>::max()
-        || model_base.renderware_object == 0u
         || model_base.collision_model == 0u
-        || snapshot.vehicle_structure == nullptr
-        || !isCommittedReadableRange(
-            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(model_base.renderware_object)),
-            1u)
         || !isCommittedReadableRange(
             reinterpret_cast<const void*>(static_cast<std::uintptr_t>(model_base.collision_model)),
-            1u)
-        || !isCommittedReadableRange(snapshot.vehicle_structure, sizeof(custom_vehicle::gta_sa::VehicleStructureLayout)))
+            1u))
     {
         return false;
     }
@@ -917,7 +911,7 @@ bool readVehicleBaseModelInfo(
         || (static_cast<const std::uint8_t*>(txd_pool.slot_states)[source_txd_slot] & PoolSlotEmptyMask) != 0u
         || !readTxdSlotDefinition(txd_pool, source_txd_slot, source_txd)
         || source_txd.rw_dictionary == 0u
-        || source_txd.reference_count <= 0
+        || source_txd.reference_count < 0
         || !isTxdStreamingInfoLoadedFromMemory(source_txd_slot))
     {
         return false;
