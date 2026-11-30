@@ -330,6 +330,7 @@ unsafe extern "C" {
         txd_size: usize,
     ) -> i32;
     fn custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id: i32) -> i32;
+    fn custom_vehicle_windows_native_finalize_released_txd_slot(custom_model_id: i32) -> i32;
     fn custom_vehicle_windows_native_release_txd_loader_reference(custom_model_id: i32) -> i32;
     fn custom_vehicle_native_vehicle_model_backend_create(
         first_slot: i32,
@@ -1264,12 +1265,21 @@ fn release_model_txd_resources(
     }
 
     if unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) } != 1 {
-        // If the DFF clump already released its own TXD reference, this abort
-        // can fail with "no loader reference"; the independent vacancy check
-        // below decides whether the native streaming teardown is complete.
-        let _ = unsafe {
+        // Before DFF attachment, the backend still owns the temporary loader
+        // reference and can abort it directly.
+        let abort_status = unsafe {
             custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
         };
+
+        if abort_status != 1 {
+            // After DeleteRwObject, the clump's final CTxdStore::RemoveRef has
+            // already triggered CStreaming::RemoveModel and removed the
+            // dictionary. The backend must now remove the empty TxdDef pool
+            // slot through its separate finalizer.
+            let _ = unsafe {
+                custom_vehicle_windows_native_finalize_released_txd_slot(custom_model_id)
+            };
+        }
     }
 
     if unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) } != 1 {
