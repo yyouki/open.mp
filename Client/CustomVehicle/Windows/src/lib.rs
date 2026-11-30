@@ -894,16 +894,29 @@ impl DffLoadQueueState {
 struct VehicleLifecycleState {
     known_model_ids: Vec<i32>,
     retiring_model_ids: VecDeque<i32>,
+    failed_model_ids: Vec<i32>,
 }
 
 impl VehicleLifecycleState {
     fn register_model(&mut self, model_id: i32) {
         if !self.known_model_ids.contains(&model_id) {
             self.known_model_ids.push(model_id);
+            self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+        }
+    }
+
+    fn is_failed(&self, model_id: i32) -> bool {
+        self.failed_model_ids.contains(&model_id)
+    }
+
+    fn mark_failed(&mut self, model_id: i32) {
+        if !self.failed_model_ids.contains(&model_id) {
+            self.failed_model_ids.push(model_id);
         }
     }
 
     fn begin_retirement(&mut self) {
+        self.failed_model_ids.clear();
         for model_id in std::mem::take(&mut self.known_model_ids) {
             if !self.retiring_model_ids.contains(&model_id) {
                 self.retiring_model_ids.push_back(model_id);
@@ -924,6 +937,7 @@ impl VehicleLifecycleState {
     fn finish_retiring(&mut self, model_id: i32) {
         self.retiring_model_ids.retain(|candidate| *candidate != model_id);
         self.known_model_ids.retain(|candidate| *candidate != model_id);
+        self.failed_model_ids.retain(|candidate| *candidate != model_id);
     }
 
     fn has_pending_retirement(&self) -> bool {
@@ -1434,7 +1448,14 @@ fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
     }
 
     for model in model_requests {
-        if unsafe { custom_vehicle_adapter_is_model_ready(adapter, model.new_id) } != 1 {
+        let failed = context
+            .vehicle_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_failed(model.new_id);
+        if failed
+            || unsafe { custom_vehicle_adapter_is_model_ready(adapter, model.new_id) } != 1
+        {
             continue;
         }
         if unsafe { custom_vehicle_native_vehicle_model_backend_is_active(backend, model.new_id) } == 1 {
@@ -1452,9 +1473,27 @@ fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
             )
         };
 
+        // Temporary conditions remain retryable. Permanent create/load/attach
+        // errors are quarantined for this session to avoid an infinite rebuild
+        // loop on every game tick.
+        if matches!(status, -6 | -7 | -8) {
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .mark_failed(model.new_id);
+        } else if status == NATIVE_MODEL_BACKEND_CLEANUP_PENDING
+            || status == NATIVE_MODEL_BACKEND_RETIRING
+        {
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .requeue_retiring(model.new_id);
+        }
+
         // The controller records Reserved/ModelInfoCreated/AssetsLoaded stages.
         // One activation attempt per game tick is enough to preserve pool capacity.
-        let _ = status;
         return true;
     }
 
