@@ -208,14 +208,13 @@ GTA executable profile before using any game structure or function.
 `0x308` vehicle interface. It accepts only the pinned GTA SA 1.0 US vehicle
 vtable and a TXD pool slot in `0-4999`. It resets the reference count, 2D-effect
 count/index, object-info sentinel, RW-object pointer, and visual-structure
-pointer. It also clears `bDoWeOwnTheColModel` while retaining the base
-collision-model pointer: native code must pin the source model for the full
-lifetime of the clone and release that reference only after clone teardown.
-This prevents the clone from freeing collision data that belongs to the base
-model. The helper preserves compatible vehicle properties and performs no
-allocation, native method call, model-table registration, or game-memory write.
-A future runtime allocator must separately verify executable identity, the
-source vehicle record, and the target slot.
+pointer. It clears both `bDoWeOwnTheColModel` and the clump-owned-collision
+flag while retaining the base collision-model pointer: native code pins the
+source model for the full lifetime of the clone and releases that reference
+only after clone teardown. This prevents the clone from freeing collision data
+that belongs to the base model. The helper preserves compatible vehicle
+properties and performs no allocation, native method call, model-table
+registration, or game-memory write.
 
 The shared core now also contains `VehicleModelSlotRegistry` and a stable C ABI
 for it in `Shared/include/custom_vehicle/bridge.h`. The registry maps a server
@@ -331,11 +330,45 @@ is retained or exposed. The record remains queued and no entity is mutated.
 The lifecycle controller is still not connected to concrete GTA model-info,
 streaming, RenderWare, clump-attachment, or vehicle-swap operations.
 
-Consequently, the stock client can construct the compatible base vehicle, but
-the current adapter does not yet create a custom `CVehicleModelInfo`, stream
-custom DFF/TXD data into RenderWare, attach the vehicle clump, or replace the
-base model on the spawned entity. This is an RPC handoff milestone, not a
-working custom-vehicle renderer.
+Consequently, the stock client can construct the compatible base vehicle. The
+Windows x86 native accessor now contains guarded model-info clone and DFF
+memory-load/unload primitives, but these functions are not yet called by the
+Rust lifecycle controller or download worker. There is still no automatic
+stream-in attachment or spawned-vehicle model replacement. This remains a
+native implementation milestone, not an end-to-end working renderer.
+
+### Native DFF memory-loader primitives
+
+The Windows x86 native accessor exposes
+`custom_vehicle_windows_native_load_vehicle_dff_from_memory` and
+`custom_vehicle_windows_native_unload_vehicle_dff`. The load function accepts
+an immutable caller-owned buffer with an outer RenderWare clump chunk
+(`0x10`), a published native model-info clone, and a custom TXD whose temporary
+loader reference is still held. It checks the 50-entry `CVehicleStructure`
+pool before entering GTA's parser.
+
+The loader selects the custom TXD as the current RenderWare dictionary, scopes
+the collision plugin's current-model pointer and common vehicle texture-find
+callback, calls `RpClumpStreamRead`, then restores parser globals. It keeps the
+custom TXD current through `CVehicleModelInfo::SetClump`; after the new clump
+and visual structure are confirmed, it releases the temporary loader reference
+because `SetClump` has acquired its own model TXD reference.
+
+The clone initially shares the base vehicle collision pointer. During DFF
+parsing that pointer is temporarily detached, so an embedded collision chunk
+can install a private `CColModel` without touching the base vehicle. The
+private collision receives explicit clone ownership for
+`CVehicleModelInfo::DeleteRwObject`; DFFs without collision restore the pinned
+base pointer. Parse/attach rollback deletes only a verified private collision.
+The unload function uses `DeleteRwObject`, verifies the clump and
+`CVehicleStructure` are gone, and restores the shared base collision pointer.
+
+These are caller-driven native primitives, not an automatic DFF pipeline. The
+Rust download worker still needs to retain or reload DFF bytes, enqueue them
+for the verified game thread, coordinate with
+`VehicleModelLifecycleController`, and distinguish protocol download
+completion from native clump attachment. Runtime validation with real DFFs,
+especially both collision-bearing and collision-free files, is still required.
 
 ### Reference lifecycle from MTA (design evidence only)
 
