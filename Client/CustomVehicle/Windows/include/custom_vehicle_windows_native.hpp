@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #if !defined(_WIN32) || !defined(_M_IX86)
