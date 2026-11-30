@@ -651,7 +651,7 @@ bool readVehicleStructurePool(
     if (pool.capacity != VehicleStructurePoolExpectedCapacity
         || pool.last_free_slot < -1
         || pool.last_free_slot >= static_cast<std::int32_t>(VehicleStructurePoolExpectedCapacity)
-        || pool.owns_allocations > 1u
+        || pool.owns_allocations != 1u
         || pool.deal_with_no_memory > 1u)
     {
         return false;
@@ -757,7 +757,11 @@ extern "C" std::int32_t custom_vehicle_windows_native_get_vehicle_structure_pool
     std::int32_t* output_capacity,
     std::int32_t* output_free_slots) noexcept
 {
-    if (output_capacity == nullptr || output_free_slots == nullptr)
+    if (output_capacity == nullptr
+        || output_free_slots == nullptr
+        || !isCommittedWritableRange(output_capacity, sizeof(*output_capacity))
+        || !isCommittedWritableRange(output_free_slots, sizeof(*output_free_slots))
+        || output_capacity == output_free_slots)
     {
         return -1;
     }
