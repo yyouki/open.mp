@@ -3463,8 +3463,10 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
-        normalize_native_txd_slot_vacancy, TxdSlotOperationKind, TxdSlotOperationRequest, TxdSlotOperationResult,
-        TxdSlotOperationState, custom_vehicle_pending_vehicle_queue_cancel,
+        normalize_native_txd_slot_vacancy, PendingTxdCleanup, PendingTxdLoadRequest,
+        TxdLoadOperationResult, TxdLoadQueueState, TxdSlotOperationKind,
+        TxdSlotOperationRequest, TxdSlotOperationResult, TxdSlotOperationState,
+        MAX_PENDING_TXD_LOAD_BYTES, custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
         custom_vehicle_pending_vehicle_queue_pop, custom_vehicle_pending_vehicle_queue_size,
@@ -3472,7 +3474,7 @@ mod tests {
         store_verified_cache, CustomVehicleStreamInVehicleV1, DownloadJob,
         SampClientSdkClientVersion,
     };
-    use std::fs;
+    use std::{fs, sync::Arc};
 
     #[test]
     fn only_server_to_client_vehicle_rpcs_are_classified() {
