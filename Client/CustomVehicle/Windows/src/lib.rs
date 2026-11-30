@@ -2085,30 +2085,58 @@ fn enqueue_verified_txd_load(
         return false;
     }
 
-    let request = PendingTxdLoadRequest {
-        checksum: job.checksum,
-        expected_size: job.expected_size,
-        connection_generation: context.connection_generation.load(Ordering::Acquire),
-        bytes: Arc::new(bytes),
-        model_ids: model_ids.into_iter().collect(),
-        loaded_model_ids: Vec::new(),
-    };
-    let byte_count = request.bytes.len();
-    let request_generation = request.connection_generation;
+    let byte_count = bytes.len();
+    let retained_bytes = Arc::new(bytes);
+    let request_generation = context.connection_generation.load(Ordering::Acquire);
     let mut queue = context
         .txd_load_queue
         .lock()
         .unwrap_or_else(|error| error.into_inner());
 
     loop {
-        if context.stopping.load(Ordering::Acquire) {
+        if context.stopping.load(Ordering::Acquire)
+            || context.connection_generation.load(Ordering::Acquire) != request_generation
+        {
             return false;
         }
+
+        // Avoid loading the same model twice when its TXD is already resident
+        // for this connection. This also prevents duplicate in-flight requests
+        // from racing disconnect cleanup for the same native owner.
+        let pending_models = model_ids
+            .iter()
+            .copied()
+            .filter(|model_id| !queue.loaded_models.contains(model_id))
+            .collect::<VecDeque<_>>();
+
+        if pending_models.is_empty() {
+            drop(queue);
+            let adapter = context.adapter();
+            return !adapter.is_null()
+                && unsafe {
+                    custom_vehicle_adapter_complete_asset(
+                        adapter,
+                        ASSET_TYPE_TXD,
+                        job.checksum,
+                        retained_bytes.as_ptr(),
+                        retained_bytes.len(),
+                    )
+                } != 0;
+        }
+
         if queue.contains_checksum(job.checksum, request_generation) {
             return true;
         }
+
         if queue.has_capacity_for(byte_count) {
-            queue.enqueue(request);
+            queue.enqueue(PendingTxdLoadRequest {
+                checksum: job.checksum,
+                expected_size: job.expected_size,
+                connection_generation: request_generation,
+                bytes: retained_bytes,
+                model_ids: pending_models,
+                loaded_model_ids: Vec::new(),
+            });
             context.txd_load_queue_changed.notify_all();
             return true;
         }
