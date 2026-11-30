@@ -1,9 +1,8 @@
 //! Windows x86 SA-MP network/download adapter.
 //!
 //! Native vehicle model registration, clump attachment, and vehicle swapping remain
-//! disabled. The exact GTA SA 1.0 US x86 profile can queue guarded TXD pool slot
-//! reservations/releases on the verified game thread; this does not load TXD/DFF
-//! assets or enable custom vehicle rendering.
+//! disabled. Verified TXD downloads are retained and parsed by the guarded GTA SA
+//! 1.0 US x86 loader on the verified game thread; DFF parsing/rendering is separate.
 
 #[cfg(not(all(windows, target_arch = "x86")))]
 compile_error!("custom-vehicle-windows supports only 32-bit Windows x86 targets");
@@ -15,6 +14,7 @@ use samp_client_sdk::{
 use modkit_abi::{GameContextTokenV1, SubscriptionId, GTA_POOL_VEHICLE_V1};
 use modkit_sdk::{Core, GameContext, GtaSaService, Host, SampPoolService, ServiceError};
 use std::{
+    collections::VecDeque,
     ffi::c_void,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -67,6 +67,10 @@ const PACKET_INVALID_PASSWORD: u8 = 37;
 const BRIDGE_ABI_VERSION: u32 = 1;
 const MAX_RPC_BYTES: usize = 1024 * 1024;
 const MAX_ASSET_BYTES: usize = 512 * 1024 * 1024;
+const MAX_PENDING_TXD_LOADS: usize = 4;
+const MAX_PENDING_TXD_LOAD_BYTES: usize = MAX_ASSET_BYTES;
+const ASSET_TYPE_DFF: u8 = 1;
+const ASSET_TYPE_TXD: u8 = 2;
 const DOWNLOAD_ATTEMPTS: usize = 3;
 const RETRY_DELAYS: [Duration; DOWNLOAD_ATTEMPTS] = [
     Duration::from_millis(500),
@@ -233,6 +237,12 @@ unsafe extern "C" {
         output_txd_pool_slot: *mut i32,
     ) -> i32;
     fn custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot: i32) -> i32;
+    fn custom_vehicle_windows_native_load_txd_from_memory(
+        custom_model_id: i32,
+        txd_bytes: *const u8,
+        txd_size: usize,
+    ) -> i32;
+    fn custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id: i32) -> i32;
 
     fn custom_vehicle_native_txd_slot_registry_create(
         first_slot: i32,
@@ -434,11 +444,103 @@ struct NativeTxdSlotCallbackContext {
     custom_model_id: i32,
 }
 
+struct PendingTxdLoadRequest {
+    checksum: u32,
+    expected_size: u32,
+    bytes: Arc<Vec<u8>>,
+    model_ids: VecDeque<i32>,
+    loaded_model_ids: Vec<i32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TxdLoadOperationResult {
+    checksum: u32,
+    custom_model_id: i32,
+    status: i32,
+    txd_pool_slot: i32,
+    txd_resource_id: i32,
+}
+
+#[derive(Default)]
+struct TxdLoadQueueState {
+    requests: VecDeque<PendingTxdLoadRequest>,
+    processing: bool,
+    active_checksum: Option<u32>,
+    buffered_bytes: usize,
+    result: Option<TxdLoadOperationResult>,
+}
+
+impl TxdLoadQueueState {
+    fn contains_checksum(&self, checksum: u32) -> bool {
+        self.active_checksum == Some(checksum)
+            || self.requests.iter().any(|request| request.checksum == checksum)
+    }
+
+    fn has_capacity_for(&self, byte_count: usize) -> bool {
+        self.requests.len() + usize::from(self.processing) < MAX_PENDING_TXD_LOADS
+            && self
+                .buffered_bytes
+                .checked_add(byte_count)
+                .is_some_and(|total| total <= MAX_PENDING_TXD_LOAD_BYTES)
+    }
+
+    fn enqueue(&mut self, request: PendingTxdLoadRequest) {
+        self.buffered_bytes = self.buffered_bytes.saturating_add(request.bytes.len());
+        self.requests.push_back(request);
+    }
+
+    fn take(&mut self) -> Option<PendingTxdLoadRequest> {
+        if self.processing {
+            return None;
+        }
+        let request = self.requests.pop_front()?;
+        self.processing = true;
+        self.active_checksum = Some(request.checksum);
+        Some(request)
+    }
+
+    fn finish(
+        &mut self,
+        request: PendingTxdLoadRequest,
+        requeue: bool,
+        result: TxdLoadOperationResult,
+    ) {
+        self.processing = false;
+        self.active_checksum = None;
+        if requeue {
+            self.requests.push_front(request);
+        } else {
+            self.buffered_bytes = self.buffered_bytes.saturating_sub(request.bytes.len());
+        }
+        self.result = Some(result);
+    }
+
+    fn pending_count(&self) -> usize {
+        self.requests.len() + usize::from(self.processing)
+    }
+
+    fn has_pending_work(&self) -> bool {
+        self.pending_count() != 0
+    }
+
+    fn clear_waiting(&mut self) {
+        let waiting_bytes = self
+            .requests
+            .iter()
+            .map(|request| request.bytes.len())
+            .sum::<usize>();
+        self.requests.clear();
+        self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
+    }
+}
+
 struct BridgeContext {
     adapter: AtomicPtr<CustomVehicleAdapter>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
+    txd_load_queue: Mutex<TxdLoadQueueState>,
+    txd_load_queue_changed: Condvar,
     hooks_ready: AtomicBool,
     outgoing: Sender<WorkerMessage<OutgoingRpc>>,
     downloads: Sender<WorkerMessage<DownloadJob>>,
@@ -617,7 +719,250 @@ fn execute_txd_slot_operation(
     result
 }
 
-fn process_pending_txd_slot_operation(context: &BridgeContext) {
+fn release_native_txd_slot_mapping(
+    context: &BridgeContext,
+    custom_model_id: i32,
+) -> bool {
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if registry.is_null() {
+        return false;
+    }
+
+    let mut txd_pool_slot = -1;
+    let mut txd_resource_id = -1;
+    if unsafe {
+        custom_vehicle_native_txd_slot_registry_find(
+            registry,
+            custom_model_id,
+            &mut txd_pool_slot,
+            &mut txd_resource_id,
+        )
+    } != 1
+    {
+        return false;
+    }
+
+    // Retire before native teardown so the mapping cannot be reused mid-cleanup.
+    if unsafe {
+        custom_vehicle_native_txd_slot_registry_retire(registry, custom_model_id)
+    } != 1
+    {
+        return false;
+    }
+
+    let rollback = unsafe {
+        custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot)
+    };
+    let vacant = unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) };
+    if rollback != 1 || vacant != 1 {
+        return false;
+    }
+
+    unsafe {
+        custom_vehicle_native_txd_slot_registry_release(
+            registry,
+            custom_model_id,
+            txd_pool_slot,
+            Some(native_txd_slot_vacancy_callback),
+            ptr::null_mut(),
+        ) == 1
+    }
+}
+
+fn retire_txd_mapping_after_cleanup_failure(context: &BridgeContext, custom_model_id: i32) {
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if !registry.is_null() {
+        unsafe {
+            let _ = custom_vehicle_native_txd_slot_registry_retire(registry, custom_model_id);
+        }
+    }
+}
+
+fn reserve_or_find_txd_slot(
+    context: &BridgeContext,
+    custom_model_id: i32,
+) -> Result<(i32, i32), i32> {
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if registry.is_null() {
+        return Err(-100);
+    }
+
+    let mut txd_pool_slot = -1;
+    let mut txd_resource_id = -1;
+    if unsafe {
+        custom_vehicle_native_txd_slot_registry_find(
+            registry,
+            custom_model_id,
+            &mut txd_pool_slot,
+            &mut txd_resource_id,
+        )
+    } == 1
+    {
+        return Ok((txd_pool_slot, txd_resource_id));
+    }
+
+    let mut callback_context = NativeTxdSlotCallbackContext { custom_model_id };
+    let status = unsafe {
+        custom_vehicle_native_txd_slot_registry_reserve(
+            registry,
+            custom_model_id,
+            Some(native_txd_slot_allocate_callback),
+            Some(native_txd_slot_rollback_callback),
+            (&mut callback_context as *mut NativeTxdSlotCallbackContext).cast(),
+            &mut txd_pool_slot,
+            &mut txd_resource_id,
+        )
+    };
+    if status == 1 || status == 2 {
+        Ok((txd_pool_slot, txd_resource_id))
+    } else {
+        Err(status)
+    }
+}
+
+fn abort_loaded_txd_models(context: &BridgeContext, model_ids: &[i32]) -> bool {
+    let mut cleanup_succeeded = true;
+    for custom_model_id in model_ids.iter().rev().copied() {
+        let aborted = unsafe {
+            custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
+        } == 1;
+        if !aborted || !release_native_txd_slot_mapping(context, custom_model_id) {
+            retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
+            cleanup_succeeded = false;
+        }
+    }
+    cleanup_succeeded
+}
+
+fn load_txd_for_model(
+    context: &BridgeContext,
+    custom_model_id: i32,
+    bytes: &[u8],
+) -> TxdLoadOperationResult {
+    let (txd_pool_slot, txd_resource_id) =
+        match reserve_or_find_txd_slot(context, custom_model_id) {
+            Ok(mapping) => mapping,
+            Err(status) => {
+                return TxdLoadOperationResult {
+                    checksum: 0,
+                    custom_model_id,
+                    status,
+                    txd_pool_slot: -1,
+                    txd_resource_id: -1,
+                };
+            }
+        };
+
+    // The request retains its Arc<Vec<u8>> until this synchronous native call
+    // and RenderWare stream close have returned on the verified game thread.
+    let native_status = unsafe {
+        custom_vehicle_windows_native_load_txd_from_memory(
+            custom_model_id,
+            bytes.as_ptr(),
+            bytes.len(),
+        )
+    };
+
+    let mut status = native_status;
+    if native_status == 0 {
+        if !release_native_txd_slot_mapping(context, custom_model_id) {
+            status = -11; // Empty slot rollback could not be confirmed.
+        }
+    } else if native_status == 3 {
+        let aborted = unsafe {
+            custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
+        } == 1;
+        if !aborted || !release_native_txd_slot_mapping(context, custom_model_id) {
+            retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
+            status = -10; // Keep partial native state reserved for safe cleanup.
+        }
+    }
+
+    TxdLoadOperationResult {
+        checksum: 0,
+        custom_model_id,
+        status,
+        txd_pool_slot,
+        txd_resource_id,
+    }
+}
+
+fn process_pending_txd_load(context: &BridgeContext) {
+    let request = {
+        let mut queue = context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        queue.take()
+    };
+    let Some(mut request) = request else {
+        return;
+    };
+
+    let Some(custom_model_id) = request.model_ids.pop_front() else {
+        let result = TxdLoadOperationResult {
+            checksum: request.checksum,
+            custom_model_id: -1,
+            status: -12,
+            txd_pool_slot: -1,
+            txd_resource_id: -1,
+        };
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .finish(request, false, result);
+        context.txd_load_queue_changed.notify_all();
+        return;
+    };
+
+    let mut result = load_txd_for_model(context, custom_model_id, request.bytes.as_slice());
+    result.checksum = request.checksum;
+
+    if result.status == 1 || result.status == 2 {
+        request.loaded_model_ids.push(custom_model_id);
+        if !request.model_ids.is_empty() {
+            context
+                .txd_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .finish(request, true, result);
+            context.txd_load_queue_changed.notify_all();
+            return;
+        }
+
+        let adapter = context.adapter();
+        let completed = !adapter.is_null()
+            && unsafe {
+                custom_vehicle_adapter_complete_asset(
+                    adapter,
+                    ASSET_TYPE_TXD,
+                    request.checksum,
+                    request.bytes.as_ptr(),
+                    request.bytes.len(),
+                )
+            } != 0;
+
+        if !completed {
+            if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+                result.status = -10;
+            } else {
+                result.status = -13; // The session rejected completion; loaded TXDs were rolled back.
+            }
+        }
+    } else if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+        result.status = -10;
+    }
+
+    context
+        .txd_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .finish(request, false, result);
+    context.txd_load_queue_changed.notify_all();
+}
+
+fn process_pending_txd_slot_operation(context: &BridgeContext) -> bool {
     let request = {
         let mut operations = context
             .txd_slot_operations
@@ -626,7 +971,7 @@ fn process_pending_txd_slot_operation(context: &BridgeContext) {
         operations.take()
     };
     let Some(request) = request else {
-        return;
+        return false;
     };
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -645,6 +990,7 @@ fn process_pending_txd_slot_operation(context: &BridgeContext) {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .complete(result);
+    true
 }
 
 fn destroy_empty_txd_slot_registry(context: &BridgeContext) -> bool {
@@ -671,6 +1017,13 @@ fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if operations.has_pending_work() {
+        return false;
+    }
+    let txd_loads = context
+        .txd_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if txd_loads.has_pending_work() {
         return false;
     }
 
@@ -707,6 +1060,14 @@ impl BridgeContext {
         self.pending_vehicle_count_on_game_thread
             .store(0, Ordering::Release);
         self.clear_pending_vehicle_probe();
+    }
+
+    fn clear_waiting_txd_loads(&self) {
+        self.txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear_waiting();
+        self.txd_load_queue_changed.notify_all();
     }
 }
 
@@ -831,9 +1192,11 @@ unsafe extern "system" fn native_game_tick_callback(
                 .store(probe_result, Ordering::Release);
         }
 
-        // Native TXD allocation/rollback is serialized through the same
-        // verified game-thread callback, never from RPC or download workers.
-        process_pending_txd_slot_operation(&context);
+        // Manual TXD allocation/release has priority. Otherwise parse at most
+        // one verified TXD model on this verified game-thread callback.
+        if !process_pending_txd_slot_operation(&context) {
+            process_pending_txd_load(&context);
+        }
 
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
@@ -1037,6 +1400,8 @@ fn initialize() {
         pending_vehicles: AtomicPtr::new(pending_vehicles),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
+        txd_load_queue: Mutex::new(TxdLoadQueueState::default()),
+        txd_load_queue_changed: Condvar::new(),
         hooks_ready: AtomicBool::new(false),
         outgoing: outgoing_tx,
         downloads: download_tx,
@@ -1452,6 +1817,85 @@ unsafe extern "C" fn begin_download_callback(
     .unwrap_or(0)
 }
 
+fn matching_txd_model_ids(
+    adapter: *mut CustomVehicleAdapter,
+    checksum: u32,
+    expected_size: u32,
+) -> Vec<i32> {
+    if adapter.is_null() {
+        return Vec::new();
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    let mut model_ids = Vec::new();
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } != 1 {
+            continue;
+        }
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&model.new_id)
+            || model.txd_checksum != checksum
+            || model.txd_size != expected_size
+        {
+            continue;
+        }
+        model_ids.push(model.new_id);
+    }
+
+    model_ids.sort_unstable();
+    model_ids.dedup();
+    model_ids
+}
+
+fn enqueue_verified_txd_load(
+    context: &BridgeContext,
+    job: &DownloadJob,
+    bytes: Vec<u8>,
+    model_ids: Vec<i32>,
+) -> bool {
+    if job.asset_type != ASSET_TYPE_TXD
+        || job.expected_size == 0
+        || bytes.len() != job.expected_size as usize
+        || model_ids.is_empty()
+    {
+        return false;
+    }
+
+    let request = PendingTxdLoadRequest {
+        checksum: job.checksum,
+        expected_size: job.expected_size,
+        bytes: Arc::new(bytes),
+        model_ids: model_ids.into_iter().collect(),
+        loaded_model_ids: Vec::new(),
+    };
+    let byte_count = request.bytes.len();
+    let mut queue = context
+        .txd_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+
+    loop {
+        if context.stopping.load(Ordering::Acquire) {
+            return false;
+        }
+        if queue.contains_checksum(job.checksum) {
+            return true;
+        }
+        if queue.has_capacity_for(byte_count) {
+            queue.enqueue(request);
+            context.txd_load_queue_changed.notify_all();
+            return true;
+        }
+
+        let (next_queue, _) = context
+            .txd_load_queue_changed
+            .wait_timeout(queue, Duration::from_millis(100))
+            .unwrap_or_else(|error| error.into_inner());
+        queue = next_queue;
+    }
+}
+
 fn outgoing_worker(
     context: Arc<BridgeContext>,
     receiver: Receiver<WorkerMessage<OutgoingRpc>>,
@@ -1517,11 +1961,13 @@ fn outgoing_worker(
             match event {
                 ConnectionEvent::GameInitialized => {
                     context.clear_pending_vehicles();
+                    context.clear_waiting_txd_loads();
                     init_game_seen = true;
                     disconnect_latched = false;
                 }
                 ConnectionEvent::Disconnected => {
                     context.clear_pending_vehicles();
+                    context.clear_waiting_txd_loads();
                     init_game_seen = false;
                     disconnect_latched = true;
                 }
@@ -1557,6 +2003,7 @@ fn outgoing_worker(
             }
         } else if !connected && session_active {
             context.clear_pending_vehicles();
+            context.clear_waiting_txd_loads();
             unsafe { custom_vehicle_adapter_end_connection(adapter) };
             session_active = false;
         }
@@ -1591,8 +2038,25 @@ fn download_worker(
                     match fetch_asset(&agent, &context.cache_root, &job) {
                         Ok(bytes) => {
                             let adapter = context.adapter();
-                            if !adapter.is_null()
-                                && unsafe {
+                            if !adapter.is_null() {
+                                if job.asset_type == ASSET_TYPE_TXD {
+                                    // Retain the verified bytes until native parsing returns
+                                    // on the game thread. RPC 226 is sent only after the load.
+                                    let model_ids = matching_txd_model_ids(
+                                        adapter,
+                                        job.checksum,
+                                        job.expected_size,
+                                    );
+                                    if enqueue_verified_txd_load(
+                                        &context,
+                                        &job,
+                                        bytes,
+                                        model_ids,
+                                    ) {
+                                        completed = true;
+                                        break;
+                                    }
+                                } else if unsafe {
                                     custom_vehicle_adapter_complete_asset(
                                         adapter,
                                         job.asset_type,
@@ -1601,9 +2065,10 @@ fn download_worker(
                                         bytes.len(),
                                     )
                                 } != 0
-                            {
-                                completed = true;
-                                break;
+                                {
+                                    completed = true;
+                                    break;
+                                }
                             }
                         }
                         Err(_) => {}
@@ -1916,6 +2381,7 @@ fn stop_workers(
     workers: Vec<JoinHandle<()>>,
 ) {
     context.stopping.store(true, Ordering::Release);
+    context.txd_load_queue_changed.notify_all();
     let _ = context.outgoing.send(WorkerMessage::Shutdown);
     let _ = context.downloads.send(WorkerMessage::Shutdown);
     for worker in workers {
@@ -1970,6 +2436,7 @@ fn cleanup_context(
     native_tick: Option<NativeTickRegistration>,
 ) {
     context.stopping.store(true, Ordering::Release);
+    context.txd_load_queue_changed.notify_all();
     if let Err(native_tick) = drain_native_game_tick(native_tick) {
         // Retain the context and callback registration if an in-flight game tick
         // could not be drained. Freeing user_data here would create a use-after-free.
@@ -2039,6 +2506,7 @@ pub extern "system" fn CustomVehicleWindows_Shutdown() -> BOOL {
         return TRUE;
     };
     context.stopping.store(true, Ordering::Release);
+    context.txd_load_queue_changed.notify_all();
 
     if let Err(native_tick) = drain_native_game_tick(native_tick) {
         // Keep the callback context alive when a game-thread callback is still in flight.
@@ -2336,6 +2804,63 @@ pub extern "system" fn CustomVehicleWindows_TxdSlotRegistrySize() -> usize {
     unsafe { custom_vehicle_native_txd_slot_registry_size(registry) }
 }
 
+/// Number of verified TXD transfers awaiting game-thread parsing, including the active item.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_TxdLoadQueueSize() -> usize {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| {
+            context
+                .txd_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .pending_count()
+        })
+        .unwrap_or(0)
+}
+
+/// Read the last TXD load result. Returns 1 when outputs are written, 0 when none exists.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CustomVehicleWindows_TxdLoadOperationResult(
+    checksum: *mut u32,
+    custom_model_id: *mut i32,
+    status: *mut i32,
+    txd_pool_slot: *mut i32,
+    txd_resource_id: *mut i32,
+) -> i32 {
+    if checksum.is_null()
+        || custom_model_id.is_null()
+        || status.is_null()
+        || txd_pool_slot.is_null()
+        || txd_resource_id.is_null()
+    {
+        return -1;
+    }
+
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(context) = state.context.as_ref() else {
+        return 0;
+    };
+    let queue = context
+        .txd_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Some(result) = queue.result else {
+        return 0;
+    };
+
+    unsafe {
+        *checksum = result.checksum;
+        *custom_model_id = result.custom_model_id;
+        *status = result.status;
+        *txd_pool_slot = result.txd_pool_slot;
+        *txd_resource_id = result.txd_resource_id;
+    }
+    1
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn CustomVehicleWindows_ModelCount() -> usize {
     let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -2627,6 +3152,68 @@ mod tests {
         // A destroyed queue can never retain a pending record.
         unsafe { custom_vehicle_pending_vehicle_queue_clear(queue) };
         assert_eq!(unsafe { custom_vehicle_pending_vehicle_queue_destroy(queue) }, 1);
+    }
+
+    #[test]
+    fn txd_load_queue_retains_buffers_until_native_processing_finishes() {
+        let mut queue = TxdLoadQueueState::default();
+        let request = PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_123, 30_124].into(),
+            loaded_model_ids: Vec::new(),
+        };
+
+        assert!(queue.has_capacity_for(request.bytes.len()));
+        queue.enqueue(request);
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(queue.buffered_bytes, 4);
+
+        let mut active = queue.take().expect("queued request should be taken");
+        assert_eq!(queue.pending_count(), 1);
+        assert!(queue.processing);
+        assert_eq!(queue.active_checksum, Some(0x1234));
+
+        active.model_ids.pop_front();
+        queue.finish(
+            active,
+            true,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_123,
+                status: 1,
+                txd_pool_slot: 17,
+                txd_resource_id: 20_017,
+            },
+        );
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(queue.buffered_bytes, 4);
+        assert!(!queue.processing);
+
+        let finished = queue.take().expect("requeued request should remain available");
+        queue.finish(
+            finished,
+            false,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_124,
+                status: 1,
+                txd_pool_slot: 18,
+                txd_resource_id: 20_018,
+            },
+        );
+        assert_eq!(queue.pending_count(), 0);
+        assert_eq!(queue.buffered_bytes, 0);
+        assert_eq!(queue.result.unwrap().custom_model_id, 30_124);
+    }
+
+    #[test]
+    fn txd_load_queue_enforces_aggregate_buffer_budget() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.buffered_bytes = MAX_PENDING_TXD_LOAD_BYTES;
+        assert!(!queue.has_capacity_for(1));
+        assert!(queue.has_capacity_for(0));
     }
 
     #[test]
