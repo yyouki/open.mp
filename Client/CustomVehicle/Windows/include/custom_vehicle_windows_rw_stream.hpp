@@ -12,6 +12,7 @@ namespace custom_vehicle::gta_sa::rw
 // Values are pinned to the RenderWare 3.x headers used by GTA SA 1.0 US.
 inline constexpr std::uint32_t StreamTypeMemory = 3;
 inline constexpr std::uint32_t StreamAccessRead = 1;
+inline constexpr std::uint32_t ClumpChunkId = 0x10;
 inline constexpr std::uint32_t TextureDictionaryChunkId = 0x16;
 inline constexpr std::size_t StreamMemoryHeaderSize = 12;
 inline constexpr std::uint64_t MaxStreamMemorySize = 0xFFFFFFFFull;
@@ -49,6 +50,19 @@ constexpr bool hasValidTxdChunkEnvelope(
         && size >= StreamMemoryHeaderSize
         && size <= MaxStreamMemorySize
         && readU32Le(bytes) == TextureDictionaryChunkId
+        && readU32Le(bytes + 4) == size - StreamMemoryHeaderSize;
+}
+
+// Checks the single outer RenderWare clump envelope. Nested structs, atomics,
+// geometry, materials, plugins, and collision chunks remain GTA's responsibility.
+constexpr bool hasValidClumpChunkEnvelope(
+    const std::uint8_t* bytes,
+    std::size_t size) noexcept
+{
+    return bytes != nullptr
+        && size >= StreamMemoryHeaderSize
+        && size <= MaxStreamMemorySize
+        && readU32Le(bytes) == ClumpChunkId
         && readU32Le(bytes + 4) == size - StreamMemoryHeaderSize;
 }
 } // namespace custom_vehicle::gta_sa::rw
