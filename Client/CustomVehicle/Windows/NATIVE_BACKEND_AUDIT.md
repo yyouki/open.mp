@@ -559,10 +559,11 @@ it does not provide a usable Android game-thread hook or native vehicle loader.
 
 ## Guarded in-memory TXD loader primitive
 
-The Windows x86 native layer now contains an internal memory-buffer TXD loader
-for slots created by this backend. It is **not yet wired to the Rust request
-queue or download worker**, so this addition does not automatically load
-downloaded model assets and does not enable vehicle rendering.
+The Windows x86 native layer contains an internal memory-buffer TXD loader
+for slots created by this backend. The Rust download worker now connects
+verified TXD assets to this helper through a bounded queue, but the integration
+still does not register GTA vehicle model-info, parse DFFs, attach clumps, or
+enable vehicle rendering.
 
 The helper accepts a model ID plus a caller-owned byte buffer and performs
 these checks on the verified GTA SA 1.0 US game thread:
@@ -611,7 +612,48 @@ loader reference is still held:
   teardown, it can remove the empty slot only after native vacancy checks pass.
 
 The caller's input buffer must remain stable and immutable until the function
-returns. The helper never stores the input pointer. The Rust API, verified
-download-cache handoff, model-info reference acquisition, and runtime GTA
-process testing remain outstanding; compile/CI success is not proof of runtime
-loader correctness.
+returns. The helper never stores the input pointer.
+
+### Verified download-to-game-thread handoff
+
+The Windows Rust adapter now connects the verified TXD cache to the native
+loader:
+
+1. The download worker validates exact file size and CRC32, writes the file
+   through the existing temporary-file/cache validation path, and matches the
+   TXD checksum and size against registered custom vehicle model manifests.
+2. It moves the verified byte vector into a bounded TXD-load queue. The queue
+   holds at most four transfer records and at most 512 MiB of retained buffers
+   in aggregate. Multiple model IDs referencing the same TXD checksum share
+   the same reference-counted byte buffer.
+3. The verified GTA game-thread callback processes at most one model's TXD per
+   tick. It finds or reserves that model's native TXD slot through the
+   TxdResourceSlotRegistry, calls
+   custom_vehicle_windows_native_load_txd_from_memory, and keeps the buffer
+   alive until the synchronous RenderWare stream is closed.
+4. RPC 226 (FinishDownload) is deferred until every model ID referencing that
+   TXD checksum has loaded successfully. Therefore the session's TXD
+   downloaded/acknowledged state cannot advance merely because the file was
+   written to disk.
+5. A native parser result that reports a partial dictionary is sent through
+   custom_vehicle_windows_native_abort_txd_memory_load. An empty failed slot
+   uses the narrow rollback helper. The Rust adapter releases the portable
+   mapping only after both the native pool and streaming record report vacancy.
+   If teardown cannot be proven, it retires the mapping and retains it rather
+   than making the slot reusable.
+6. On connection lifecycle reset, queued-but-not-active TXD buffers are
+   discarded. If an active load completes after the adapter session has ended,
+   the adapter rejects completion and the native loader reference is aborted;
+   cleanup failure leaves the mapping retired.
+
+CustomVehicleWindows_TxdLoadQueueSize and
+CustomVehicleWindows_TxdLoadOperationResult expose copied diagnostic state
+only; they never expose native pointers. The result status is 1 for loaded,
+2 for an idempotent already-loaded TXD, and negative for validation/profile/
+cleanup failures.
+
+The loader reference remains owned by the backend at this stage. It must not
+be released until the future model-info/clump implementation has acquired its
+own balanced native references. In-game GTA SA TXD parsing and teardown remain
+unverified runtime tests; Windows/portable/Android build success does not prove
+the native RenderWare path works in a running game process.
