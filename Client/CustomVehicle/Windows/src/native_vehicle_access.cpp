@@ -895,7 +895,7 @@ bool readVehicleBaseModelInfo(
         || model_base.collision_model == 0u
         || !isCommittedReadableRange(
             reinterpret_cast<const void*>(static_cast<std::uintptr_t>(model_base.collision_model)),
-            1u))
+            0x30u))
     {
         return false;
     }
