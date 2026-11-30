@@ -3577,6 +3577,71 @@ mod tests {
     }
 
     #[test]
+    fn txd_load_queue_accepts_replay_while_previous_completion_is_active() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_123].into(),
+            loaded_model_ids: Vec::new(),
+        });
+
+        let active = queue.take().expect("first TXD request should become active");
+        assert!(queue.processing);
+        assert_eq!(queue.active_checksum, Some((0x1234, 7)));
+
+        // Completion is being sent, but its buffer remains counted until finish.
+        queue.allow_next_transfer();
+        assert!(queue.processing);
+        assert_eq!(queue.buffered_bytes, 4);
+        assert!(!queue.contains_checksum(0x1234, 7));
+
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_124].into(),
+            loaded_model_ids: Vec::new(),
+        });
+        assert_eq!(queue.pending_count(), 2);
+        assert!(queue.contains_checksum(0x1234, 7));
+        assert_eq!(queue.buffered_bytes, 8);
+
+        queue.finish(
+            active,
+            false,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_123,
+                status: 1,
+                txd_pool_slot: 17,
+                txd_resource_id: 20_017,
+            },
+        );
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(queue.buffered_bytes, 4);
+
+        let replay = queue.take().expect("late replay must remain queued");
+        assert_eq!(replay.model_ids.front(), Some(&30_124));
+        queue.finish(
+            replay,
+            false,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_124,
+                status: 1,
+                txd_pool_slot: 18,
+                txd_resource_id: 20_018,
+            },
+        );
+        assert_eq!(queue.pending_count(), 0);
+        assert_eq!(queue.buffered_bytes, 0);
+    }
+
+    #[test]
     fn txd_load_queue_deduplicates_only_within_the_same_session() {
         let mut queue = TxdLoadQueueState::default();
         queue.active_checksum = Some((0x1234, 7));
