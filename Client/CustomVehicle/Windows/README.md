@@ -27,10 +27,11 @@ it accepts only the exact 32-bit GTA SA 1.0 US executable with SHA-256
 `a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26`
 and image base `0x00400000`. The six network-hook profiles below do not expand
 that native executable profile. When the exact GTA profile is available, the ASI
-also registers a profile-gated, read-only game-thread callback through the pinned
-`modkit-sdk` service. If the native GTA profile/service is unavailable, the
-network/download adapter remains enabled while the game-thread callback stays
-disabled. Other GTA executables, 64-bit variants, Android, and other operating
+also registers a profile-gated game-thread callback through the pinned
+`modkit-sdk` service. The callback performs read-only vehicle checks and processes
+at most one explicitly queued TXD registry operation per tick. If the native GTA
+profile/service is unavailable, the network/download adapter remains enabled
+while the game-thread callback stays disabled. Other GTA executables, 64-bit variants, Android, and other operating
 systems do not have a native renderer implementation here. For R2 and R4-2, connection negotiation starts
 when incoming RPC 139 (InitGame) is observed and stops on SA-MP RakNet disconnect or
 connection-failure packets. Since those profiles expose networking hooks but no
@@ -68,8 +69,9 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   model-loader milestone.
 - Registers an optional game-thread callback through the pinned `modkit-sdk`
   service when the exact GTA SA 1.0 US native profile is available. The callback
-  validates the host-issued scope, records a tick counter, and samples the pending
-  vehicle queue length without removing records or mutating GTA state.
+  validates the host-issued scope, records a tick counter, samples the pending
+  vehicle queue length, and processes at most one explicitly queued TXD registry
+  operation. Native pool writes remain restricted to the pinned Windows x86 helpers.
 - Peeks (copies, never pops) the oldest pending RPC 164 record, maps its SA-MP
   vehicle ID through `SampPoolService::vehicle_handle`, and verifies the returned
   GTA handle with `GtaSaService::entity_exists` in the callback-scoped context.
@@ -473,11 +475,11 @@ Read the result using `CustomVehicleWindows_TxdPoolSlotProbeResult()`:
 - `-2`: native profile, pool header, backing arrays, or streaming table range
   failed validation.
 
-Only one request can be pending at a time. This is a vacancy diagnostic for the
-exact GTA SA 1.0 US x86 profile, not a TXD allocator or loader. A result of 1
-permits a future allocator to consider the slot; it does not reserve it. The
-allocator must re-check vacancy immediately before allocation and roll back
-transactionally if any subsequent precondition fails.
+Only one probe request can be pending at a time. This API remains a diagnostic
+for the exact GTA SA 1.0 US x86 profile, not an allocator or loader. A result of
+1 is only an observation; it does not reserve the slot. The native allocator
+performs its own preflight and rechecks the pool/streaming state immediately
+before mutation.
 - `CClientDFF::GetLoadedClump` requests the model and then passes the vehicle
   model-info ID into `CRenderWareSA::ReadDFF`, enabling embedded vehicle
   collision loading. Before `RpClumpStreamRead`, `ReadDFF` clears any prior
@@ -617,3 +619,49 @@ The custom vehicle extension uses a separate RPC block (220-227). Native
 SA-MP/0.3.DL artwork messages (179 and 181-189) are forwarded unchanged to the
 original client, so native DL skin/object downloads can run alongside custom
 vehicle asset transfers without sharing request/URL/ACK state.
+
+
+### Queued native TXD slot registry
+
+The Windows x86 adapter exposes a bounded TXD slot registry backed by the portable
+`TxdResourceSlotRegistry`. It maps custom model IDs to CTxdPool indices and TXD
+streaming resource IDs (`20000 + slot`). The registry owns the mapping; native
+allocation and release are performed only inside the next verified game-thread
+callback.
+
+Queue a request from a non-game thread:
+
+- `CustomVehicleWindows_RequestTxdSlotAllocation(custom_model_id)` queues
+  allocation for a custom model ID in `30001-32767`.
+- `CustomVehicleWindows_RequestTxdSlotRelease(custom_model_id)` queues
+  retirement/release for a model previously reserved by this registry.
+- Only one TXD operation may be queued or processing at a time. The exports
+  return `1` when queued, `0` when unavailable/busy, or `-1` for an invalid
+  custom model ID.
+
+Read the completed operation with
+`CustomVehicleWindows_TxdSlotOperationResult(...)`. It returns `1` when it
+writes the operation kind, custom model ID, status, TXD pool slot, and streaming
+resource ID; `0` means there is no completed result; `-1` means an output
+pointer is null. Operation kinds are `ALLOCATE=1` and `RELEASE=2`.
+For allocation, status `1` means newly reserved and `2` means already
+reserved. For release, status `1` means released, `0` means not found,
+`-1` means slot mismatch, `-2` means not retiring, `-3` means native
+resources/streaming state are still occupied, and `-100` means the native
+profile or memory layout could not be safely verified. Other negative
+allocation statuses are the portable registry's validation/allocation errors.
+
+`CustomVehicleWindows_TxdSlotRegistrySize()` reports the number of reserved
+mappings. Shutdown returns failure while an operation is queued/processing or
+any TXD mapping remains reserved. Release the mappings and retry shutdown; this
+prevents unloading the ASI while it still owns native TXD slots.
+
+At this stage allocation creates only an empty native TXD pool entry. It does
+not read or parse a TXD stream, set a loaded streaming state, create a DFF/clump,
+register GTA vehicle model info, or swap live vehicles. Releasing an empty entry
+uses the narrow rollback path. A future loaded-TXD implementation must first
+complete the audited `CStreaming::RemoveModel`/dictionary/parent-reference
+teardown, remove the pool entry, and reset the matching streaming record before
+the registry release can succeed. This API remains limited to the exact GTA SA
+1.0 US x86 executable profile; it does not enable native allocation on Android,
+AML, other architectures, or other GTA executable revisions.
