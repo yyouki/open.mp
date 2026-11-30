@@ -233,6 +233,13 @@ unsafe extern "C" {
         output_txd_pool_slot: *mut i32,
     ) -> i32;
     fn custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot: i32) -> i32;
+    fn custom_vehicle_windows_native_load_txd_from_memory(
+        custom_model_id: i32,
+        txd_bytes: *const u8,
+        txd_size: usize,
+    ) -> i32;
+    fn custom_vehicle_windows_native_release_txd_loader_reference(custom_model_id: i32) -> i32;
+    fn custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id: i32) -> i32;
 
     fn custom_vehicle_native_txd_slot_registry_create(
         first_slot: i32,
@@ -376,6 +383,8 @@ fn is_connection_termination_packet(packet_id: u8) -> bool {
 enum TxdSlotOperationKind {
     Allocate,
     Release,
+    ReleaseLoaderReference,
+    AbortMemoryLoad,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -398,6 +407,55 @@ struct TxdSlotOperationState {
     request: Option<TxdSlotOperationRequest>,
     processing: bool,
     result: Option<TxdSlotOperationResult>,
+}
+
+struct TxdMemoryLoadRequest {
+    custom_model_id: i32,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TxdMemoryLoadResult {
+    custom_model_id: i32,
+    status: i32,
+    txd_pool_slot: i32,
+    txd_resource_id: i32,
+}
+
+#[derive(Default)]
+struct TxdMemoryLoadState {
+    request: Option<TxdMemoryLoadRequest>,
+    processing: bool,
+    result: Option<TxdMemoryLoadResult>,
+}
+
+impl TxdMemoryLoadState {
+    fn enqueue(&mut self, request: TxdMemoryLoadRequest) -> bool {
+        if self.request.is_some() || self.processing {
+            return false;
+        }
+        self.result = None;
+        self.request = Some(request);
+        true
+    }
+
+    fn take(&mut self) -> Option<TxdMemoryLoadRequest> {
+        if self.processing {
+            return None;
+        }
+        let request = self.request.take()?;
+        self.processing = true;
+        Some(request)
+    }
+
+    fn complete(&mut self, result: TxdMemoryLoadResult) {
+        self.result = Some(result);
+        self.processing = false;
+    }
+
+    fn has_pending_work(&self) -> bool {
+        self.request.is_some() || self.processing
+    }
 }
 
 impl TxdSlotOperationState {
@@ -439,6 +497,7 @@ struct BridgeContext {
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
+    txd_memory_loads: Mutex<TxdMemoryLoadState>,
     hooks_ready: AtomicBool,
     outgoing: Sender<WorkerMessage<OutgoingRpc>>,
     downloads: Sender<WorkerMessage<DownloadJob>>,
@@ -671,6 +730,14 @@ fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if operations.has_pending_work() {
+        return false;
+    }
+
+    let memory_loads = context
+        .txd_memory_loads
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if memory_loads.has_pending_work() {
         return false;
     }
 
@@ -1037,6 +1104,7 @@ fn initialize() {
         pending_vehicles: AtomicPtr::new(pending_vehicles),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
+        txd_memory_loads: Mutex::new(TxdMemoryLoadState::default()),
         hooks_ready: AtomicBool::new(false),
         outgoing: outgoing_tx,
         downloads: download_tx,
