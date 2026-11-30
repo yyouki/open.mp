@@ -4489,8 +4489,9 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
-        normalize_native_txd_slot_vacancy, PendingTxdCleanup, PendingTxdLoadRequest,
-        TxdLoadOperationResult, TxdLoadQueueState, TxdSlotOperationKind,
+        normalize_native_txd_slot_vacancy, DffLoadQueueState, PendingDffAsset,
+        PendingTxdCleanup, PendingTxdLoadRequest, TxdLoadOperationResult,
+        TxdLoadQueueState, TxdSlotOperationKind,
         TxdSlotOperationRequest, TxdSlotOperationResult, TxdSlotOperationState,
         MAX_PENDING_TXD_LOAD_BYTES, custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
@@ -4583,6 +4584,101 @@ mod tests {
         // A destroyed queue can never retain a pending record.
         unsafe { custom_vehicle_pending_vehicle_queue_clear(queue) };
         assert_eq!(unsafe { custom_vehicle_pending_vehicle_queue_destroy(queue) }, 1);
+    }
+
+    #[test]
+    fn dff_load_queue_merges_models_and_releases_shared_buffer_after_all_attach() {
+        let mut queue = DffLoadQueueState::default();
+        let bytes = Arc::new(vec![0x10, 0, 0, 0, 4, 0, 0, 0]);
+        let request = PendingDffAsset {
+            checksum: 0xAABBCCDD,
+            expected_size: bytes.len() as u32,
+            connection_generation: 12,
+            bytes: Arc::clone(&bytes),
+            model_ids: vec![30_123],
+            attached_model_ids: Vec::new(),
+        };
+
+        queue.enqueue(request);
+        assert_eq!(queue.buffered_bytes, 8);
+        assert!(queue.contains_asset_for_model(
+            &CustomVehicleModelRequestV1 {
+                new_id: 30_123,
+                dff_checksum: 0xAABBCCDD,
+                dff_size: 8,
+                ..CustomVehicleModelRequestV1::default()
+            },
+            12
+        ));
+
+        queue.enqueue(PendingDffAsset {
+            checksum: 0xAABBCCDD,
+            expected_size: 8,
+            connection_generation: 12,
+            bytes: Arc::clone(&bytes),
+            model_ids: vec![30_124],
+            attached_model_ids: Vec::new(),
+        });
+        assert_eq!(queue.assets.len(), 1);
+        assert_eq!(queue.assets[0].model_ids, vec![30_123, 30_124]);
+        assert_eq!(queue.buffered_bytes, 8);
+
+        queue.mark_attached(0xAABBCCDD, 12, 30_123);
+        assert_eq!(queue.assets.len(), 1);
+        assert!(queue.bytes_for_model(
+            &CustomVehicleModelRequestV1 {
+                new_id: 30_124,
+                dff_checksum: 0xAABBCCDD,
+                dff_size: 8,
+                ..CustomVehicleModelRequestV1::default()
+            },
+            12
+        ).is_some());
+
+        queue.mark_attached(0xAABBCCDD, 12, 30_124);
+        assert!(queue.assets.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+        // A local Arc can outlive queue removal until the native stream call returns.
+        assert_eq!(bytes.len(), 8);
+    }
+
+    #[test]
+    fn dff_load_queue_failure_drops_only_failed_model_reference() {
+        let mut queue = DffLoadQueueState::default();
+        queue.enqueue(PendingDffAsset {
+            checksum: 0x11223344,
+            expected_size: 4,
+            connection_generation: 3,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_201, 30_202],
+            attached_model_ids: Vec::new(),
+        });
+
+        queue.mark_attached(0x11223344, 3, 30_201);
+        queue.mark_failed(30_202);
+
+        assert!(queue.failed_for_model(30_202));
+        assert!(queue.assets.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+    }
+
+    #[test]
+    fn dff_load_queue_reset_releases_buffers_and_failed_model_state() {
+        let mut queue = DffLoadQueueState::default();
+        queue.enqueue(PendingDffAsset {
+            checksum: 0x12345678,
+            expected_size: 4,
+            connection_generation: 9,
+            bytes: Arc::new(vec![4, 3, 2, 1]),
+            model_ids: vec![30_301],
+            attached_model_ids: Vec::new(),
+        });
+        queue.mark_failed(30_302);
+
+        queue.clear_waiting();
+        assert!(queue.assets.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+        assert!(!queue.failed_for_model(30_302));
     }
 
     #[test]
