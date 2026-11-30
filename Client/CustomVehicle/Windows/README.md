@@ -29,7 +29,7 @@ and image base `0x00400000`. The six network-hook profiles below do not expand
 that native executable profile. When the exact GTA profile is available, the ASI
 also registers a profile-gated game-thread callback through the pinned
 `modkit-sdk` service. The callback performs read-only vehicle checks and processes
-at most one explicitly queued TXD registry operation per tick. If the native GTA
+at most one manual TXD registry operation or one verified TXD load per tick. If the native GTA
 profile/service is unavailable, the network/download adapter remains enabled
 while the game-thread callback stays disabled. Other GTA executables, 64-bit variants, Android, and other operating
 systems do not have a native renderer implementation here. For R2 and R4-2, connection negotiation starts
@@ -63,6 +63,15 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
 - Validates exact size and CRC32, then writes files to
   `%LOCALAPPDATA%\\open.mp\\custom-vehicle` using deterministic names and a
   temporary file before exposing the cache entry.
+- For TXD assets, matches the verified checksum/size to the registered model
+  manifest, retains the verified buffer in a bounded queue, and parses one model
+  per verified game-thread tick through the native memory loader. The buffer
+  remains alive until RenderWare closes its synchronous memory stream.
+- Sends the TXD completion RPC (226) only after native loading succeeds for
+  every model sharing that TXD checksum. Failed or partial loads are not
+  acknowledged; partial dictionaries use the native abort/streaming teardown
+  path, and failed cleanup keeps the registry mapping retired.
+- Exposes the pending TXD load count and the last load result for diagnostics.
 - Retries failed transfers with bounded attempts before asking the server for a
   fresh URL.
 - Exposes copied vehicle model metadata through plugin exports for the native
@@ -70,8 +79,9 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
 - Registers an optional game-thread callback through the pinned `modkit-sdk`
   service when the exact GTA SA 1.0 US native profile is available. The callback
   validates the host-issued scope, records a tick counter, samples the pending
-  vehicle queue length, and processes at most one explicitly queued TXD registry
-  operation. Native pool writes remain restricted to the pinned Windows x86 helpers.
+  vehicle queue length, and processes at most one manual TXD registry operation
+  or one verified TXD load per tick. Native pool writes and RenderWare parsing
+  remain restricted to the pinned Windows x86 helpers.
 - Peeks (copies, never pops) the oldest pending RPC 164 record, maps its SA-MP
   vehicle ID through `SampPoolService::vehicle_handle`, and verifies the returned
   GTA handle with `GtaSaService::entity_exists` in the callback-scoped context.
@@ -119,10 +129,11 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   It changes only the four-byte model ID and leaves output/metadata untouched
   for stock or invalid packets.
 - Exposes `CustomVehicleWindows_IsModelReady` to recheck that the registered
-  model's DFF and TXD are locally verified and server-acknowledged before native
-  loading. The current network integration creates a valid base vehicle and
-  queues its custom record; it does not yet register a GTA model-info object,
-  attach a RenderWare clump, or swap the spawned vehicle to the custom model.
+  model's DFF and TXD are locally verified and server-acknowledged. For TXD,
+  the server acknowledgement is delayed until the native memory loader succeeds.
+  The current integration creates a valid base vehicle and queues its custom
+  record; it does not yet register GTA model-info, parse DFFs, attach a RenderWare
+  clump, or swap the spawned vehicle to the custom model.
 - Starts RPC 221 after the server's InitGame RPC (139). R1/R3-1/R5-1/DL R1
   additionally wait for verified game state 14 and can detect an already-active
   connection when loaded late. R2/R4-2 rely on packet/RPC lifecycle events because
@@ -158,9 +169,10 @@ The build script rejects an embedded host that is not a 32-bit x86 PE DLL.
 The dedicated GitHub Actions workflow builds the same x86 artifact and uploads
 `custom-vehicle-windows-x86-asi.zip`. Download the artifact from the successful
 workflow run, extract `custom_vehicle_windows.asi`, and follow the install steps
-above. The artifact includes the network/download adapter and the guarded
-read-only GTA vehicle model-ID probe. It does not register custom model-info,
-load DFF/TXD into RenderWare, attach vehicle clumps, or swap spawned vehicles.
+above. The artifact includes the network/download adapter, the guarded read-only
+GTA vehicle model-ID probe, and the profile-gated TXD memory loader for the
+exact GTA SA 1.0 US x86 build. It does not register custom model-info, parse
+DFFs, attach vehicle clumps, or swap spawned vehicles.
 
 ## Install
 
@@ -183,7 +195,8 @@ For the pinned GTA SA 1.0 US native entry points, RenderWare/TXD loading sequenc
 The Windows adapter now exposes a native-facing C header at
 `Windows/include/custom_vehicle_windows.h`. Its RPC-164 decoder returns the
 validated vehicle state and distinguishes stock vehicles, custom vehicles with
-ready assets, and custom vehicles whose assets are pending. The matching
+ready assets, and custom vehicles whose assets are pending. It also exposes the
+bounded native TXD load queue size and last TXD load result. The matching
 `custom_vehicle_stream_in_vehicle_v1` payload layout is asserted in C99,
 C++17, and Rust. A separate 44-byte model-manifest ABI is also asserted.
 
@@ -656,15 +669,17 @@ mappings. Shutdown returns failure while an operation is queued/processing or
 any TXD mapping remains reserved. Release the mappings and retry shutdown; this
 prevents unloading the ASI while it still owns native TXD slots.
 
-At this stage allocation creates only an empty native TXD pool entry. It does
-not read or parse a TXD stream, set a loaded streaming state, create a DFF/clump,
-register GTA vehicle model info, or swap live vehicles. Releasing an empty entry
-uses the narrow rollback path. A future loaded-TXD implementation must first
-complete the audited `CStreaming::RemoveModel`/dictionary/parent-reference
-teardown, remove the pool entry, and reset the matching streaming record before
-the registry release can succeed. This API remains limited to the exact GTA SA
-1.0 US x86 executable profile; it does not enable native allocation on Android,
-AML, other architectures, or other GTA executable revisions.
+The adapter now connects verified TXD downloads to the native in-memory TXD
+loader. The download worker verifies and caches each file, then transfers its
+buffer into a bounded queue. The verified game-thread callback reserves or
+finds the model's TXD slot, parses the buffer through the audited RenderWare
+memory stream, and sends RPC 226 only after every model sharing that checksum
+has loaded. Partial native loads use the native abort path; a slot is released
+only after both the pool and streaming record are confirmed vacant. This does
+not yet parse DFFs, register GTA vehicle model info, or enable vehicle rendering.
+The native path remains limited to the exact GTA SA 1.0 US x86 profile; this
+does not enable native loading on Android/AML, other architectures, or other
+GTA executable revisions.
 
 
 ### Internal TXD memory-loader primitive
