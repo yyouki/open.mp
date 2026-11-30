@@ -388,11 +388,30 @@ entries and signatures:
 | `RwTexDictionaryDestroy` | `0x007F36A0` | `int __cdecl(RwTexDictionary*)` |
 | `RpPrtStdGlobalDataSetStreamEmbedded` | `0x0041B350` | `void __cdecl(void*)` |
 
-The pinned RenderWare stream enums are `STREAM_TYPE_BUFFER=3` and
-`STREAM_MODE_READ=1`. The `RwBuffer` passed to `RwStreamOpen` is two
-32-bit fields (`void* ptr`, `uint32 size`), exactly 8 bytes. The project
-must reject empty or larger-than-`UINT32_MAX` asset buffers before narrowing
-the byte length into this field.
+The pinned RenderWare stream enums are `rwSTREAMMEMORY=3` and
+`rwSTREAMREAD=1`. The third argument to `RwStreamOpen` for this stream type
+points to an `RwStreamMemory` structure, not an 8-byte `RwBuffer` pair:
+
+| Offset | Field | Type |
+| ---: | --- | --- |
+| `0x00` | `position` | `RwUInt32` |
+| `0x04` | `nSize` | `RwUInt32` |
+| `0x08` | `memBlock` | `RwUInt8*` |
+
+The structure is 12 bytes in the pinned x86 build. Set `position=0`,
+`nSize=asset_size`, and `memBlock=asset_bytes`. The byte buffer remains
+owned by the caller and must stay valid and immutable until the synchronous
+RenderWare read has finished and `RwStreamClose` has returned. Reject empty
+buffers and sizes above `UINT32_MAX` before narrowing the length into
+`nSize`. The compile-time check in
+`Windows/tests/native_txd_stream_layout_check.cpp` pins the field offsets,
+size, enum values, and the outer TXD chunk envelope.
+
+The RenderWare chunk header is 12 bytes: chunk ID, payload size, and library
+version, each a little-endian 32-bit value. The TXD chunk ID is `0x16`.
+The project's envelope helper verifies that ID and that the declared payload
+size exactly matches the remaining bytes; it does not replace GTA's internal
+dictionary parser or validate nested texture data.
 
 For a TXD, prefer the native `CTxdStore::LoadTxd(index, stream)` entry
 (`0x731DD0`) rather than calling `RwTexDictionaryGtaStreamRead` directly.
@@ -401,9 +420,15 @@ relationship. The memory stream must still be closed after success or failure.
 
 For a DFF, set the model's custom TXD as current before opening/parsing the
 clump. Require chunk ID `0x10`, call `RpClumpStreamRead`, and close the
-stream on every path. The corresponding TXD chunk is `0x16`. These are
-profile-specific native entry points; they must be called only on the verified
-GTA SA 1.0 US game thread with the RenderWare runtime initialized.
+stream on every path. The corresponding TXD chunk is `0x16`. The enum values, `RwStreamMemory`
+field order, and `RwStreamOpen`/close signatures are pinned to
+[Plugin-SDK's GTA SA RenderWare headers](https://github.com/DK22Pac/plugin-sdk/blob/15f15b60bbf74c106e1b496ff92c98764abf4605/plugin_sa/game_sa/rw/rwplcore.h)
+and
+[RenderWare function wrappers](https://github.com/DK22Pac/plugin-sdk/blob/15f15b60bbf74c106e1b496ff92c98764abf4605/plugin_sa/game_sa/RenderWare.cpp).
+The audited `CTxdStore::LoadTxd` implementation is pinned to
+[GTA-reversed's TxdStore.cpp](https://github.com/gta-reversed/gta-reversed/blob/85bce0be4bd3229eb5ef445d3a7ac2e611a994f4/source/game_sa/TxdStore.cpp).
+These are profile-specific native entry points; they must be called only on
+the verified GTA SA 1.0 US game thread with the RenderWare runtime initialized.
 
 ### Embedded collision is a separate ownership milestone
 
