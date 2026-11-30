@@ -1294,7 +1294,11 @@ bool restoreSharedVehicleCollision(
         // The DFF collision plugin uses SetColModel(newModel, true), which sets
         // bIsLod. DeleteCollisionModel frees that private CColModel only when
         // this bit is set, then clears the pointer.
-        if ((model_base.flags & custom_vehicle::gta_sa::BaseModelInfoIsLodFlag) == 0u)
+        if ((model_base.flags & custom_vehicle::gta_sa::BaseModelInfoIsLodFlag) == 0u
+            || !isCommittedReadableRange(
+                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
+                    model_base.collision_model)),
+                0x30u))
         {
             return false;
         }
@@ -1582,6 +1586,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
     // callback, with no other GTA game code interleaved.
     using SetClumpFunction = void (__thiscall*)(void*, void*);
     reinterpret_cast<SetClumpFunction>(VehicleModelInfoSetClumpAddress)(clone, clump);
+    ownership.clump_attached = true;
 
     custom_vehicle::gta_sa::VehicleModelInfoLayout attached_snapshot {};
     std::memcpy(&attached_snapshot, clone, sizeof(attached_snapshot));
@@ -1599,6 +1604,14 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
         {
             using DeleteRwObjectFunction = void (__thiscall*)(void*);
             reinterpret_cast<DeleteRwObjectFunction>(VehicleModelInfoDeleteRwObjectAddress)(clone);
+
+            custom_vehicle::gta_sa::VehicleModelInfoLayout after_rollback {};
+            std::memcpy(&after_rollback, clone, sizeof(after_rollback));
+            if (after_rollback.clump_model_info.base.renderware_object != 0u
+                || after_rollback.vehicle_structure != nullptr)
+            {
+                return -6; // Keep clump_attached true so unload can retry.
+            }
         }
         else
         {
@@ -1606,6 +1619,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
             (void)reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(clump);
         }
 
+        ownership.clump_attached = false;
         if (!restoreSharedVehicleCollision(ownership))
         {
             return -5;
@@ -1621,6 +1635,16 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
     {
         using DeleteRwObjectFunction = void (__thiscall*)(void*);
         reinterpret_cast<DeleteRwObjectFunction>(VehicleModelInfoDeleteRwObjectAddress)(clone);
+
+        custom_vehicle::gta_sa::VehicleModelInfoLayout after_rollback {};
+        std::memcpy(&after_rollback, clone, sizeof(after_rollback));
+        if (after_rollback.clump_model_info.base.renderware_object != 0u
+            || after_rollback.vehicle_structure != nullptr)
+        {
+            return -7; // Keep clump_attached true so unload can retry.
+        }
+        ownership.clump_attached = false;
+
         if (!restoreSharedVehicleCollision(ownership))
         {
             return -5;
