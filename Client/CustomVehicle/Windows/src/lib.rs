@@ -2667,12 +2667,12 @@ fn matching_dff_model_ids(
 fn enqueue_verified_dff_load(
     context: &BridgeContext,
     job: &DownloadJob,
-    bytes: Vec<u8>,
+    retained_bytes: Arc<Vec<u8>>,
     model_ids: Vec<i32>,
 ) -> bool {
     if job.asset_type != ASSET_TYPE_DFF
         || job.expected_size == 0
-        || bytes.len() != job.expected_size as usize
+        || retained_bytes.len() != job.expected_size as usize
         || model_ids.is_empty()
         || !context.native_tick_registered.load(Ordering::Acquire)
         || context.stopping.load(Ordering::Acquire)
@@ -2680,7 +2680,6 @@ fn enqueue_verified_dff_load(
         return false;
     }
 
-    let retained_bytes = Arc::new(bytes);
     let byte_count = retained_bytes.len();
     let generation = context.connection_generation.load(Ordering::Acquire);
     let mut queue = context
@@ -2895,19 +2894,46 @@ fn download_worker(
                                         completed = true;
                                         break;
                                     }
-                                } else if job.asset_type == ASSET_TYPE_DFF
-                                    && unsafe {
-                                        custom_vehicle_adapter_complete_asset(
-                                            adapter,
-                                            job.asset_type,
-                                            job.checksum,
-                                            bytes.as_ptr(),
-                                            bytes.len(),
-                                        )
-                                    } != 0
-                                {
-                                    completed = true;
-                                    break;
+                                } else if job.asset_type == ASSET_TYPE_DFF {
+                                    // Retain the verified DFF bytes before RPC 226;
+                                    // the native model lifecycle consumes them only
+                                    // from the verified game-thread callback.
+                                    let model_ids = matching_dff_model_ids(
+                                        adapter,
+                                        job.checksum,
+                                        job.expected_size,
+                                    );
+                                    let retained_bytes = Arc::new(bytes);
+                                    if enqueue_verified_dff_load(
+                                        &context,
+                                        &job,
+                                        Arc::clone(&retained_bytes),
+                                        model_ids,
+                                    ) {
+                                        let acknowledged = unsafe {
+                                            custom_vehicle_adapter_complete_asset(
+                                                adapter,
+                                                ASSET_TYPE_DFF,
+                                                job.checksum,
+                                                retained_bytes.as_ptr(),
+                                                retained_bytes.len(),
+                                            )
+                                        } != 0;
+                                        if acknowledged {
+                                            completed = true;
+                                            break;
+                                        }
+
+                                        let generation = context
+                                            .connection_generation
+                                            .load(Ordering::Acquire);
+                                        context
+                                            .dff_load_queue
+                                            .lock()
+                                            .unwrap_or_else(|error| error.into_inner())
+                                            .remove_asset(job.checksum, generation);
+                                        context.dff_load_queue_changed.notify_all();
+                                    }
                                 }
                             }
                         }
