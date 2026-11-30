@@ -142,6 +142,9 @@ static_assert(FirstTxdStreamingResourceId + TxdPoolSlotCount <= StreamingInfoEnt
 inline constexpr std::uint32_t MinimumVehiclePoolCapacity = 110u;
 inline constexpr std::uint32_t MaximumVehiclePoolCapacity = 4096u;
 inline constexpr std::uint32_t VehicleStructurePoolExpectedCapacity = 50u;
+inline constexpr std::int32_t FirstDynamicVehicleModelInfoSlot = 612;
+inline constexpr std::int32_t LastVehicleModelInfoSlot =
+    static_cast<std::int32_t>(custom_vehicle::gta_sa::ModelInfoPointerTableCount - 1u);
 
 static_assert(offsetof(VehiclePoolLayout, storage) == 0x00u);
 static_assert(offsetof(VehiclePoolLayout, slot_states) == 0x04u);
@@ -712,9 +715,8 @@ bool isModelStreamingInfoInitialized(std::int32_t native_model_slot) noexcept
 extern "C" std::int32_t custom_vehicle_windows_native_is_model_info_slot_vacant(
     std::int32_t native_model_slot) noexcept
 {
-    if (native_model_slot < 612
-        || native_model_slot >= static_cast<std::int32_t>(
-            custom_vehicle::gta_sa::ModelInfoPointerTableCount))
+    if (native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
     {
         return -1;
     }
