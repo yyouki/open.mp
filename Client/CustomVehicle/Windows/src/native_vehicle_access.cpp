@@ -146,6 +146,7 @@ struct BackendVehicleModelInfoOwnership
     std::uint32_t shared_collision_model = 0u;
     std::uint16_t shared_collision_flags = 0u;
     bool clump_attached = false;
+    void* pending_unattached_clump = nullptr;
     custom_vehicle::gta_sa::VehicleModelInfoLayout* clone = nullptr;
 };
 
@@ -1196,6 +1197,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info
     if (clone_snapshot.clump_model_info.base.renderware_object != 0u
         || clone_snapshot.vehicle_structure != nullptr
         || ownership.clump_attached
+        || ownership.pending_unattached_clump != nullptr
         || clone_snapshot.clump_model_info.base.collision_model
             != ownership.shared_collision_model)
     {
@@ -1278,6 +1280,46 @@ inline constexpr std::uint16_t VehicleCollisionOwnershipMask =
     | custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
     | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag
     | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag;
+
+bool destroyUnattachedDffClump(
+    BackendVehicleModelInfoOwnership& ownership,
+    void* clump) noexcept
+{
+    if (clump == nullptr)
+    {
+        return true;
+    }
+
+    using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
+    if (reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(clump) != 0)
+    {
+        return true;
+    }
+
+    // Do not restore/free collision or clone ownership while the RW clump
+    // destroy operation reports failure. A later unload call can retry.
+    ownership.pending_unattached_clump = clump;
+    return false;
+}
+
+bool retryUnattachedDffClumpDestroy(
+    BackendVehicleModelInfoOwnership& ownership) noexcept
+{
+    if (ownership.pending_unattached_clump == nullptr)
+    {
+        return true;
+    }
+
+    using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
+    if (reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(
+            ownership.pending_unattached_clump) == 0)
+    {
+        return false;
+    }
+
+    ownership.pending_unattached_clump = nullptr;
+    return true;
+}
 
 bool restoreSharedVehicleCollision(
     BackendVehicleModelInfoOwnership& ownership) noexcept
