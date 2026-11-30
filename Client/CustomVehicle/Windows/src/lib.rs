@@ -756,7 +756,10 @@ fn release_native_txd_slot_mapping(
         custom_vehicle_windows_native_rollback_empty_txd_slot(txd_pool_slot)
     };
     let vacant = unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) };
-    if rollback != 1 || vacant != 1 {
+    // A completed native abort clears its ownership ledger itself; in that
+    // case rollback returns 0 while the independent pool/streaming vacancy
+    // probe still returns 1. Accept only non-negative rollback plus vacancy.
+    if rollback < 0 || vacant != 1 {
         return false;
     }
 
@@ -2062,6 +2065,7 @@ fn outgoing_worker(
                 session_active = true;
             }
         } else if !connected && session_active {
+            context.connection_generation.fetch_add(1, Ordering::AcqRel);
             context.clear_pending_vehicles();
             context.clear_waiting_txd_loads();
             unsafe { custom_vehicle_adapter_end_connection(adapter) };
