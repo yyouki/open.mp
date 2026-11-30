@@ -88,6 +88,8 @@ const NATIVE_ATTACH_PENDING: i32 = 2;
 
 const NATIVE_MODEL_BACKEND_RELEASED: i32 = 4;
 const NATIVE_MODEL_BACKEND_NOT_FOUND: i32 = 0;
+const NATIVE_MODEL_BACKEND_INVALID_REQUEST: i32 = -1;
+const NATIVE_MODEL_BACKEND_RETIRING: i32 = -4;
 const NATIVE_MODEL_BACKEND_IN_USE: i32 = -9;
 const NATIVE_MODEL_BACKEND_CLEANUP_PENDING: i32 = -10;
 
@@ -1278,7 +1280,10 @@ unsafe extern "C" fn native_model_destroy_callback(
 
         // Unload is idempotent for a clone with no clump and retries any
         // cleanup-pending native DFF/clump state left by an earlier callback.
-        if completed_stage >= NATIVE_MODEL_STAGE_MODEL_INFO_CREATED
+        let model_info_vacant =
+            custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot) == 1;
+        if !model_info_vacant
+            && completed_stage >= NATIVE_MODEL_STAGE_MODEL_INFO_CREATED
             && custom_vehicle_windows_native_unload_vehicle_dff(
                 request.new_id,
                 native_model_slot,
@@ -1388,8 +1393,8 @@ fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
             }
             NATIVE_MODEL_BACKEND_IN_USE
             | NATIVE_MODEL_BACKEND_CLEANUP_PENDING
-            | NATIVE_MODEL_BACKEND_NOT_FOUND - 1
-            | NATIVE_MODEL_BACKEND_NOT_FOUND - 4 => {
+            | NATIVE_MODEL_BACKEND_INVALID_REQUEST
+            | NATIVE_MODEL_BACKEND_RETIRING => {
                 context
                     .vehicle_lifecycle
                     .lock()
