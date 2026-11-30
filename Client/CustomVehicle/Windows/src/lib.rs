@@ -310,68 +310,6 @@ unsafe extern "C" {
     ) -> i32;
     fn custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id: i32) -> i32;
     fn custom_vehicle_windows_native_release_txd_loader_reference(custom_model_id: i32) -> i32;
-    fn custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot: i32) -> i32;
-    fn custom_vehicle_windows_native_create_vehicle_model_info(
-        custom_model_id: i32,
-        native_model_slot: i32,
-        base_model_id: i32,
-    ) -> i32;
-    fn custom_vehicle_windows_native_destroy_vehicle_model_info(
-        custom_model_id: i32,
-        native_model_slot: i32,
-    ) -> i32;
-    fn custom_vehicle_windows_native_get_vehicle_structure_pool_status(
-        output_capacity: *mut i32,
-        output_free_slots: *mut i32,
-    ) -> i32;
-    fn custom_vehicle_windows_native_load_vehicle_dff_from_memory(
-        custom_model_id: i32,
-        native_model_slot: i32,
-        dff_bytes: *const u8,
-        dff_size: usize,
-    ) -> i32;
-    fn custom_vehicle_windows_native_unload_vehicle_dff(
-        custom_model_id: i32,
-        native_model_slot: i32,
-    ) -> i32;
-
-    fn custom_vehicle_native_vehicle_model_backend_create(
-        first_slot: i32,
-        last_slot: i32,
-    ) -> *mut CustomVehicleNativeVehicleModelBackend;
-    fn custom_vehicle_native_vehicle_model_backend_destroy(
-        backend: *mut CustomVehicleNativeVehicleModelBackend,
-    ) -> i32;
-    fn custom_vehicle_native_vehicle_model_backend_size(
-        backend: *const CustomVehicleNativeVehicleModelBackend,
-    ) -> usize;
-    fn custom_vehicle_native_vehicle_model_backend_activate(
-        backend: *mut CustomVehicleNativeVehicleModelBackend,
-        model: *const CustomVehicleModelRequestV1,
-        assets_ready: i32,
-        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
-        native_model_slot: *mut i32,
-    ) -> i32;
-    fn custom_vehicle_native_vehicle_model_backend_retire(
-        backend: *mut CustomVehicleNativeVehicleModelBackend,
-        custom_model_id: i32,
-        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
-    ) -> i32;
-    fn custom_vehicle_native_vehicle_model_backend_retry_cleanup(
-        backend: *mut CustomVehicleNativeVehicleModelBackend,
-        custom_model_id: i32,
-        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
-    ) -> i32;
-    fn custom_vehicle_native_vehicle_model_backend_find(
-        backend: *const CustomVehicleNativeVehicleModelBackend,
-        custom_model_id: i32,
-        native_model_slot: *mut i32,
-    ) -> i32;
-    fn custom_vehicle_native_vehicle_model_backend_is_active(
-        backend: *const CustomVehicleNativeVehicleModelBackend,
-        custom_model_id: i32,
-    ) -> i32;
-
     fn custom_vehicle_native_vehicle_model_backend_create(
         first_slot: i32,
         last_slot: i32,
