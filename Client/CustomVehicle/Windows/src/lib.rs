@@ -746,6 +746,102 @@ fn process_pending_txd_slot_operation(context: &BridgeContext) {
         .complete(result);
 }
 
+fn find_registered_vehicle_manifest(
+    adapter: *const CustomVehicleAdapter,
+    custom_model_id: i32,
+) -> Option<CustomVehicleModelRequestV1> {
+    if adapter.is_null() {
+        return None;
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } != 1 {
+            continue;
+        }
+
+        if model.new_id == custom_model_id && model.model_type == 3 {
+            return Some(model);
+        }
+    }
+
+    None
+}
+
+fn has_valid_txd_chunk_envelope(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || bytes.len() > u32::MAX as usize {
+        return false;
+    }
+
+    let chunk_id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let payload_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    chunk_id == 0x16 && payload_size as usize == bytes.len() - 12
+}
+
+fn execute_txd_memory_load(
+    context: &BridgeContext,
+    request: TxdMemoryLoadRequest,
+) -> TxdMemoryLoadResult {
+    let mut result = TxdMemoryLoadResult {
+        custom_model_id: request.custom_model_id,
+        status: -100,
+        txd_pool_slot: -1,
+        txd_resource_id: -1,
+    };
+
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    let Some((txd_pool_slot, txd_resource_id)) =
+        find_txd_slot_mapping(registry, request.custom_model_id)
+    else {
+        result.status = -2;
+        return result;
+    };
+
+    // The request owns this Vec until the synchronous native reader closes its
+    // RenderWare memory stream, so the native function never stores a caller pointer.
+    result.status = unsafe {
+        custom_vehicle_windows_native_load_txd_from_memory(
+            request.custom_model_id,
+            request.bytes.as_ptr(),
+            request.bytes.len(),
+        )
+    };
+    result.txd_pool_slot = txd_pool_slot;
+    result.txd_resource_id = txd_resource_id;
+    result
+}
+
+fn process_pending_txd_memory_load(context: &BridgeContext) {
+    let request = {
+        let mut loads = context
+            .txd_memory_loads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        loads.take()
+    };
+    let Some(request) = request else {
+        return;
+    };
+
+    let model_id = request.custom_model_id;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        execute_txd_memory_load(context, request)
+    }))
+    .unwrap_or(TxdMemoryLoadResult {
+        custom_model_id: model_id,
+        status: -100,
+        txd_pool_slot: -1,
+        txd_resource_id: -1,
+    });
+
+    context
+        .txd_memory_loads
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .complete(result);
+}
+
 fn destroy_empty_txd_slot_registry(context: &BridgeContext) -> bool {
     let registry = context.txd_slot_registry.load(Ordering::Acquire);
     if registry.is_null() {
@@ -937,6 +1033,10 @@ unsafe extern "system" fn native_game_tick_callback(
                 .txd_pool_slot_probe_result
                 .store(probe_result, Ordering::Release);
         }
+
+        // TXD byte buffers are copied and validated off-thread, but the native
+        // RenderWare parser is invoked only from this verified game-thread tick.
+        process_pending_txd_memory_load(&context);
 
         // Native TXD allocation/rollback is serialized through the same
         // verified game-thread callback, never from RPC or download workers.
