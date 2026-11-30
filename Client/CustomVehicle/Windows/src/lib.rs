@@ -4498,8 +4498,8 @@ mod tests {
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
         custom_vehicle_pending_vehicle_queue_pop, custom_vehicle_pending_vehicle_queue_size,
         is_connection_termination_packet, is_custom_vehicle_rpc, read_verified_cache,
-        store_verified_cache, CustomVehicleStreamInVehicleV1, DownloadJob,
-        SampClientSdkClientVersion,
+        store_verified_cache, CustomVehicleModelRequestV1, CustomVehicleStreamInVehicleV1,
+        DownloadJob, SampClientSdkClientVersion,
     };
     use std::{fs, sync::Arc};
 
