@@ -1994,7 +1994,9 @@ fn cleanup_context(
     if !destroy_empty_txd_slot_registry(context) {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.context = Some(Arc::clone(context));
-        state.subscriptions = subscriptions;
+        // All subscriptions were successfully drained above; their ownership
+        // was consumed, so retain an empty list for a later cleanup retry.
+        state.subscriptions = Vec::new();
         state.workers = workers;
         state.native_tick = None;
         return;
