@@ -2153,6 +2153,26 @@ fn process_pending_txd_slot_operation(context: &BridgeContext) -> bool {
     true
 }
 
+fn destroy_empty_vehicle_model_backend(context: &BridgeContext) -> bool {
+    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+    if backend.is_null() {
+        return true;
+    }
+
+    if unsafe { custom_vehicle_native_vehicle_model_backend_size(backend) } != 0 {
+        return false;
+    }
+
+    if unsafe { custom_vehicle_native_vehicle_model_backend_destroy(backend) } != 1 {
+        return false;
+    }
+
+    context
+        .vehicle_model_backend
+        .store(ptr::null_mut(), Ordering::Release);
+    true
+}
+
 fn destroy_empty_txd_slot_registry(context: &BridgeContext) -> bool {
     let registry = context.txd_slot_registry.load(Ordering::Acquire);
     if registry.is_null() {
@@ -2184,6 +2204,29 @@ fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if txd_loads.has_pending_work() {
+        return false;
+    }
+
+    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+    if !backend.is_null()
+        && unsafe { custom_vehicle_native_vehicle_model_backend_size(backend) } != 0
+    {
+        return false;
+    }
+
+    let dff_queue = context
+        .dff_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !dff_queue.assets.is_empty() || dff_queue.buffered_bytes != 0 {
+        return false;
+    }
+
+    let lifecycle = context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if lifecycle.has_pending_retirement() {
         return false;
     }
 
@@ -3742,14 +3785,16 @@ fn stop_workers(
 ) {
     context.stopping.store(true, Ordering::Release);
     context.txd_load_queue_changed.notify_all();
+    context.dff_load_queue_changed.notify_all();
     let _ = context.outgoing.send(WorkerMessage::Shutdown);
     let _ = context.downloads.send(WorkerMessage::Shutdown);
     for worker in workers {
         let _ = worker.join();
     }
 
-    // No registry slot may survive normal teardown. The shutdown guard checks
-    // that the registry is empty before this point.
+    // No native model-info clone or TXD registry slot may survive normal
+    // teardown. The shutdown guard checks both owners are empty first.
+    let _ = destroy_empty_vehicle_model_backend(context);
     let _ = destroy_empty_txd_slot_registry(context);
 
     let adapter = context.adapter.swap(ptr::null_mut(), Ordering::AcqRel);
@@ -3797,6 +3842,7 @@ fn cleanup_context(
 ) {
     context.stopping.store(true, Ordering::Release);
     context.txd_load_queue_changed.notify_all();
+    context.dff_load_queue_changed.notify_all();
     if let Err(native_tick) = drain_native_game_tick(native_tick) {
         // Retain the context and callback registration if an in-flight game tick
         // could not be drained. Freeing user_data here would create a use-after-free.
@@ -3813,6 +3859,15 @@ fn cleanup_context(
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.context = Some(Arc::clone(context));
         state.subscriptions = subscriptions;
+        state.workers = workers;
+        state.native_tick = None;
+        return;
+    }
+
+    if !destroy_empty_vehicle_model_backend(context) {
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        state.context = Some(Arc::clone(context));
+        state.subscriptions = Vec::new();
         state.workers = workers;
         state.native_tick = None;
         return;
@@ -3867,6 +3922,7 @@ pub extern "system" fn CustomVehicleWindows_Shutdown() -> BOOL {
     };
     context.stopping.store(true, Ordering::Release);
     context.txd_load_queue_changed.notify_all();
+    context.dff_load_queue_changed.notify_all();
 
     if let Err(native_tick) = drain_native_game_tick(native_tick) {
         // Keep the callback context alive when a game-thread callback is still in flight.
@@ -3883,6 +3939,15 @@ pub extern "system" fn CustomVehicleWindows_Shutdown() -> BOOL {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.context = Some(context);
         state.subscriptions = subscriptions;
+        state.workers = workers;
+        state.native_tick = None;
+        return 0;
+    }
+
+    if !destroy_empty_vehicle_model_backend(&context) {
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        state.context = Some(context);
+        state.subscriptions = Vec::new();
         state.workers = workers;
         state.native_tick = None;
         return 0;
