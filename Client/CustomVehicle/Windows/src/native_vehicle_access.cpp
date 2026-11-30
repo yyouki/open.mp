@@ -868,7 +868,8 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_txd_from_memory(
 
     TxdDefProbeLayout after_parse {};
     if (!readTxdSlotDefinition(pool, txd_pool_slot, after_parse)
-        || after_parse.name_hash != ownership->name_hash)
+        || after_parse.name_hash != ownership->name_hash
+        || after_parse.parent_index != -1)
     {
         return -3;
     }
@@ -890,6 +891,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_txd_from_memory(
     if (!readTxdSlotDefinition(pool, txd_pool_slot, after_reference)
         || after_reference.rw_dictionary == 0u
         || after_reference.reference_count < 1
+        || after_reference.parent_index != -1
         || after_reference.name_hash != ownership->name_hash
         || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
     {
@@ -936,6 +938,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_release_txd_loader_referen
         || definition.rw_dictionary == 0u
         || !isCommittedReadableRange(
             reinterpret_cast<const void*>(static_cast<std::uintptr_t>(definition.rw_dictionary)), 1u)
+        || definition.parent_index != -1
         || definition.reference_count < 2
         || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
     {
@@ -992,6 +995,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_abort_txd_memory_load(
         || !readTxdSlotDefinition(pool, txd_pool_slot, before)
         || before.name_hash != ownership->name_hash
         || before.rw_dictionary == 0u
+        || before.parent_index != -1
         || before.reference_count != 1
         || !isTxdStreamingInfoLoadedFromMemory(txd_pool_slot))
     {
