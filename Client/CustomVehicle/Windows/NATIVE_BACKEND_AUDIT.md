@@ -78,6 +78,15 @@ The project already encodes the model-info and streaming-info layouts in
 `Windows/include/gta_sa_vehicle_model_info_layout.hpp`. The table addresses
 must still be checked against the live module range before dereferencing them.
 
+The Windows x86 accessor now exposes a read-only vacancy probe for the separate
+native model-info range (`612-19999`). It validates the executable profile,
+checks the full pointer-table entry is readable, and returns vacant only when
+the pointer is null. This does not reserve or publish the slot; the portable
+`VehicleModelSlotRegistry` remains the reservation owner and must call the
+probe from the game thread. A server ID (`30001-32767`) is never a model-info
+table index, and a native model-info slot is not a TXD pool slot or TXD resource
+ID.
+
 ### Model-info allocation
 
 The MTA reference implementation uses a heap-owned
@@ -465,6 +474,15 @@ active profile, and check free capacity before calling `SetClump`. If the pool
 is full, it must return the lifecycle controller's retryable
 `CUSTOM_VEHICLE_NATIVE_ATTACH_CALLBACK_PENDING` result. It must not call
 `SetClump` speculatively and hope that allocation succeeds.
+
+The Windows x86 accessor now exposes
+`custom_vehicle_windows_native_get_vehicle_structure_pool_status`. It checks
+the `CPool` header, exact capacity 50, storage range, slot-state range, and
+counts the `IsEmpty` bit (`0x80`) in each one-byte slot state. The result is a
+read-only snapshot, not a reservation: the callback must consume the result
+immediately in the same verified game-thread tick and must not run unrelated
+game code between the preflight and the `SetClump` attempt. This probe does
+not allocate a `CVehicleStructure` or make the current DFF attachable by itself.
 
 This capacity is independent of the 20,000-entry model-info pointer table.
 The first implementation should keep the number of simultaneously attached
