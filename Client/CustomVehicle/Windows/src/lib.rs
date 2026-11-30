@@ -2633,6 +2633,108 @@ fn enqueue_verified_txd_load(
     }
 }
 
+fn matching_dff_model_ids(
+    adapter: *mut CustomVehicleAdapter,
+    checksum: u32,
+    expected_size: u32,
+) -> Vec<i32> {
+    if adapter.is_null() {
+        return Vec::new();
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    let mut model_ids = Vec::new();
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } != 1 {
+            continue;
+        }
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&model.new_id)
+            || model.dff_checksum != checksum
+            || model.dff_size != expected_size
+        {
+            continue;
+        }
+        model_ids.push(model.new_id);
+    }
+
+    model_ids.sort_unstable();
+    model_ids.dedup();
+    model_ids
+}
+
+fn enqueue_verified_dff_load(
+    context: &BridgeContext,
+    job: &DownloadJob,
+    bytes: Vec<u8>,
+    model_ids: Vec<i32>,
+) -> bool {
+    if job.asset_type != ASSET_TYPE_DFF
+        || job.expected_size == 0
+        || bytes.len() != job.expected_size as usize
+        || model_ids.is_empty()
+        || !context.native_tick_registered.load(Ordering::Acquire)
+        || context.stopping.load(Ordering::Acquire)
+    {
+        return false;
+    }
+
+    let retained_bytes = Arc::new(bytes);
+    let byte_count = retained_bytes.len();
+    let generation = context.connection_generation.load(Ordering::Acquire);
+    let mut queue = context
+        .dff_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+
+    loop {
+        if context.stopping.load(Ordering::Acquire)
+            || context.connection_generation.load(Ordering::Acquire) != generation
+        {
+            return false;
+        }
+
+        if queue.assets.iter().any(|asset| {
+            asset.checksum == job.checksum
+                && asset.expected_size == job.expected_size
+                && asset.connection_generation == generation
+        }) {
+            queue.enqueue(PendingDffAsset {
+                checksum: job.checksum,
+                expected_size: job.expected_size,
+                connection_generation: generation,
+                bytes: Arc::clone(&retained_bytes),
+                model_ids: model_ids.clone(),
+                attached_model_ids: Vec::new(),
+            });
+            drop(queue);
+            context.dff_load_queue_changed.notify_all();
+            return true;
+        }
+
+        if queue.has_capacity_for(byte_count) {
+            queue.enqueue(PendingDffAsset {
+                checksum: job.checksum,
+                expected_size: job.expected_size,
+                connection_generation: generation,
+                bytes: retained_bytes,
+                model_ids,
+                attached_model_ids: Vec::new(),
+            });
+            drop(queue);
+            context.dff_load_queue_changed.notify_all();
+            return true;
+        }
+
+        let (next_queue, _) = context
+            .dff_load_queue_changed
+            .wait_timeout(queue, Duration::from_millis(100))
+            .unwrap_or_else(|error| error.into_inner());
+        queue = next_queue;
+    }
+}
+
 fn outgoing_worker(
     context: Arc<BridgeContext>,
     receiver: Receiver<WorkerMessage<OutgoingRpc>>,
