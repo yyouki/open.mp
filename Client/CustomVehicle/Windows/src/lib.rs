@@ -94,6 +94,47 @@ struct CustomVehicleNativeTxdSlotRegistry {
     _private: [u8; 0],
 }
 
+#[repr(C)]
+struct CustomVehicleNativeVehicleModelBackend {
+    _private: [u8; 0],
+}
+
+type NativeModelSlotVacancyCallback =
+    unsafe extern "C" fn(user_data: *mut c_void, native_model_slot: i32) -> i32;
+type NativeModelCreateCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32;
+type NativeModelLoadCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32;
+type NativeModelAttachCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32;
+type NativeModelDestroyCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+    completed_stage: u8,
+) -> i32;
+
+#[repr(C)]
+struct CustomVehicleNativeVehicleModelCallbacksV1 {
+    struct_size: u32,
+    abi_version: u32,
+    user_data: *mut c_void,
+    is_slot_vacant: Option<NativeModelSlotVacancyCallback>,
+    create_model_info: Option<NativeModelCreateCallback>,
+    request_or_poll_vehicle_assets: Option<NativeModelLoadCallback>,
+    attach_vehicle_clump: Option<NativeModelAttachCallback>,
+    destroy_model: Option<NativeModelDestroyCallback>,
+}
+
 type NativeTxdSlotAllocateCallback =
     unsafe extern "C" fn(user_data: *mut c_void, txd_pool_slot: *mut i32) -> i32;
 type NativeTxdSlotRollbackCallback =
@@ -232,6 +273,30 @@ unsafe extern "C" {
         output_model_id: *mut i32,
     ) -> i32;
     fn custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot: i32) -> i32;
+    fn custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot: i32) -> i32;
+    fn custom_vehicle_windows_native_create_vehicle_model_info(
+        custom_model_id: i32,
+        native_model_slot: i32,
+        base_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_destroy_vehicle_model_info(
+        custom_model_id: i32,
+        native_model_slot: i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+        output_capacity: *mut i32,
+        output_free_slots: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_load_vehicle_dff_from_memory(
+        custom_model_id: i32,
+        native_model_slot: i32,
+        dff_bytes: *const u8,
+        dff_size: usize,
+    ) -> i32;
+    fn custom_vehicle_windows_native_unload_vehicle_dff(
+        custom_model_id: i32,
+        native_model_slot: i32,
+    ) -> i32;
 
     fn custom_vehicle_windows_native_allocate_txd_slot(
         custom_model_id: i32,
@@ -244,6 +309,105 @@ unsafe extern "C" {
         txd_size: usize,
     ) -> i32;
     fn custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id: i32) -> i32;
+    fn custom_vehicle_windows_native_release_txd_loader_reference(custom_model_id: i32) -> i32;
+    fn custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot: i32) -> i32;
+    fn custom_vehicle_windows_native_create_vehicle_model_info(
+        custom_model_id: i32,
+        native_model_slot: i32,
+        base_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_destroy_vehicle_model_info(
+        custom_model_id: i32,
+        native_model_slot: i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+        output_capacity: *mut i32,
+        output_free_slots: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_load_vehicle_dff_from_memory(
+        custom_model_id: i32,
+        native_model_slot: i32,
+        dff_bytes: *const u8,
+        dff_size: usize,
+    ) -> i32;
+    fn custom_vehicle_windows_native_unload_vehicle_dff(
+        custom_model_id: i32,
+        native_model_slot: i32,
+    ) -> i32;
+
+    fn custom_vehicle_native_vehicle_model_backend_create(
+        first_slot: i32,
+        last_slot: i32,
+    ) -> *mut CustomVehicleNativeVehicleModelBackend;
+    fn custom_vehicle_native_vehicle_model_backend_destroy(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_size(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+    ) -> usize;
+    fn custom_vehicle_native_vehicle_model_backend_activate(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        model: *const CustomVehicleModelRequestV1,
+        assets_ready: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+        native_model_slot: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_retire(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_retry_cleanup(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_find(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        native_model_slot: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_is_active(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+    ) -> i32;
+
+    fn custom_vehicle_native_vehicle_model_backend_create(
+        first_slot: i32,
+        last_slot: i32,
+    ) -> *mut CustomVehicleNativeVehicleModelBackend;
+    fn custom_vehicle_native_vehicle_model_backend_destroy(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_size(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+    ) -> usize;
+    fn custom_vehicle_native_vehicle_model_backend_activate(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        model: *const CustomVehicleModelRequestV1,
+        assets_ready: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+        native_model_slot: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_retire(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_retry_cleanup(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_find(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        native_model_slot: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_is_active(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+    ) -> i32;
 
     fn custom_vehicle_native_txd_slot_registry_create(
         first_slot: i32,
@@ -605,8 +769,177 @@ impl TxdLoadQueueState {
     }
 }
 
+struct PendingDffAsset {
+    checksum: u32,
+    expected_size: u32,
+    connection_generation: u32,
+    bytes: Arc<Vec<u8>>,
+    model_ids: Vec<i32>,
+    attached_model_ids: Vec<i32>,
+}
+
+#[derive(Default)]
+struct DffLoadQueueState {
+    assets: VecDeque<PendingDffAsset>,
+    buffered_bytes: usize,
+    failed_model_ids: Vec<i32>,
+}
+
+impl DffLoadQueueState {
+    fn contains_asset_for_model(
+        &self,
+        model: &CustomVehicleModelRequestV1,
+        connection_generation: u32,
+    ) -> bool {
+        self.assets.iter().any(|asset| {
+            asset.connection_generation == connection_generation
+                && asset.checksum == model.dff_checksum
+                && asset.expected_size == model.dff_size
+                && asset.model_ids.contains(&model.new_id)
+        })
+    }
+
+    fn failed_for_model(&self, model_id: i32) -> bool {
+        self.failed_model_ids.contains(&model_id)
+    }
+
+    fn bytes_for_model(
+        &self,
+        model: &CustomVehicleModelRequestV1,
+        connection_generation: u32,
+    ) -> Option<Arc<Vec<u8>>> {
+        self.assets
+            .iter()
+            .find(|asset| {
+                asset.connection_generation == connection_generation
+                    && asset.checksum == model.dff_checksum
+                    && asset.expected_size == model.dff_size
+                    && asset.model_ids.contains(&model.new_id)
+                    && !asset.attached_model_ids.contains(&model.new_id)
+            })
+            .map(|asset| Arc::clone(&asset.bytes))
+    }
+
+    fn enqueue(
+        &mut self,
+        request: PendingDffAsset,
+    ) {
+        if let Some(existing) = self.assets.iter_mut().find(|asset| {
+            asset.checksum == request.checksum
+                && asset.expected_size == request.expected_size
+                && asset.connection_generation == request.connection_generation
+        }) {
+            for model_id in request.model_ids {
+                if !existing.model_ids.contains(&model_id) {
+                    existing.model_ids.push(model_id);
+                }
+            }
+            return;
+        }
+
+        self.buffered_bytes = self.buffered_bytes.saturating_add(request.bytes.len());
+        self.assets.push_back(request);
+    }
+
+    fn has_capacity_for(&self, byte_count: usize) -> bool {
+        self.assets.len() < MAX_PENDING_TXD_LOADS
+            && self
+                .buffered_bytes
+                .checked_add(byte_count)
+                .is_some_and(|total| total <= MAX_PENDING_TXD_LOAD_BYTES)
+    }
+
+    fn mark_attached(&mut self, checksum: u32, generation: u32, model_id: i32) {
+        if let Some(index) = self.assets.iter().position(|asset| {
+            asset.checksum == checksum && asset.connection_generation == generation
+        }) {
+            let asset = &mut self.assets[index];
+            if !asset.attached_model_ids.contains(&model_id) {
+                asset.attached_model_ids.push(model_id);
+            }
+            if asset
+                .model_ids
+                .iter()
+                .all(|candidate| asset.attached_model_ids.contains(candidate))
+            {
+                let removed = self.assets.remove(index).expect("matched DFF asset exists");
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+
+        self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+    }
+
+    fn mark_failed(&mut self, model_id: i32) {
+        if !self.failed_model_ids.contains(&model_id) {
+            self.failed_model_ids.push(model_id);
+        }
+
+        for index in (0..self.assets.len()).rev() {
+            if self.assets[index].model_ids.contains(&model_id) {
+                self.assets[index].model_ids.retain(|candidate| *candidate != model_id);
+                if self.assets[index].model_ids.is_empty() {
+                    let removed = self.assets.remove(index).expect("DFF asset index exists");
+                    self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes.len());
+                }
+            }
+        }
+    }
+
+    fn clear_waiting(&mut self) {
+        self.assets.clear();
+        self.buffered_bytes = 0;
+        self.failed_model_ids.clear();
+    }
+}
+
+#[derive(Default)]
+struct VehicleLifecycleState {
+    known_model_ids: Vec<i32>,
+    retiring_model_ids: VecDeque<i32>,
+}
+
+impl VehicleLifecycleState {
+    fn register_model(&mut self, model_id: i32) {
+        if !self.known_model_ids.contains(&model_id) {
+            self.known_model_ids.push(model_id);
+        }
+    }
+
+    fn begin_retirement(&mut self) {
+        for model_id in std::mem::take(&mut self.known_model_ids) {
+            if !self.retiring_model_ids.contains(&model_id) {
+                self.retiring_model_ids.push_back(model_id);
+            }
+        }
+    }
+
+    fn take_retiring(&mut self) -> Option<i32> {
+        self.retiring_model_ids.pop_front()
+    }
+
+    fn requeue_retiring(&mut self, model_id: i32) {
+        if !self.retiring_model_ids.contains(&model_id) {
+            self.retiring_model_ids.push_back(model_id);
+        }
+    }
+
+    fn finish_retiring(&mut self, model_id: i32) {
+        self.retiring_model_ids.retain(|candidate| *candidate != model_id);
+        self.known_model_ids.retain(|candidate| *candidate != model_id);
+    }
+
+    fn has_pending_retirement(&self) -> bool {
+        !self.retiring_model_ids.is_empty()
+    }
+}
+
 struct BridgeContext {
     adapter: AtomicPtr<CustomVehicleAdapter>,
+    vehicle_model_backend: AtomicPtr<CustomVehicleNativeVehicleModelBackend>,
+    dff_load_queue: Mutex<DffLoadQueueState>,
+    dff_load_queue_changed: Condvar,
+    vehicle_lifecycle: Mutex<VehicleLifecycleState>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
@@ -1429,12 +1762,27 @@ impl BridgeContext {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
 
+        // Move every lifecycle entry into the game-thread retirement queue
+        // before clearing any downloaded buffers. A DFF may already be attached
+        // even though its asset request is still retained for other shared models.
+        self.vehicle_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .begin_retirement();
+
         // Advance the generation under the same lock used to publish loaded
         // models. This makes disconnect cleanup atomic with load completion.
         self.connection_generation.fetch_add(1, Ordering::AcqRel);
         queue.clear_waiting();
+
+        self.dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear_waiting();
+
         drop(queue);
         self.txd_load_queue_changed.notify_all();
+        self.dff_load_queue_changed.notify_all();
     }
 }
 
@@ -1760,12 +2108,27 @@ fn initialize() {
         return;
     }
 
+    let vehicle_model_backend = unsafe {
+        custom_vehicle_native_vehicle_model_backend_create(612, 19_999)
+    };
+    if vehicle_model_backend.is_null() {
+        unsafe {
+            let _ = custom_vehicle_native_txd_slot_registry_destroy(txd_slot_registry);
+            let _ = custom_vehicle_pending_vehicle_queue_destroy(pending_vehicles);
+        }
+        return;
+    }
+
     let cache_root = cache_root();
     let (outgoing_tx, outgoing_rx) = mpsc::channel();
     let (download_tx, download_rx) = mpsc::channel();
     let (connection_events_tx, connection_events_rx) = mpsc::channel();
     let context = Arc::new(BridgeContext {
         adapter: AtomicPtr::new(ptr::null_mut()),
+        vehicle_model_backend: AtomicPtr::new(vehicle_model_backend),
+        dff_load_queue: Mutex::new(DffLoadQueueState::default()),
+        dff_load_queue_changed: Condvar::new(),
+        vehicle_lifecycle: Mutex::new(VehicleLifecycleState::default()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
