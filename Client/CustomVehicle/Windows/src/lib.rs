@@ -876,6 +876,13 @@ fn load_txd_for_model(
             retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
             status = -10; // Keep partial native state reserved for safe cleanup.
         }
+    } else if native_status == -1 || native_status == -2 {
+        // These codes are returned before RenderWare parsing mutates the slot.
+        // Attempt the ordinary empty-slot rollback; if the profile no longer
+        // allows it, the registry remains retired rather than being reused.
+        if !release_native_txd_slot_mapping(context, custom_model_id) {
+            status = -11;
+        }
     }
 
     TxdLoadOperationResult {
@@ -898,6 +905,23 @@ fn process_pending_txd_load(context: &BridgeContext) {
     let Some(mut request) = request else {
         return;
     };
+
+    if request.expected_size as usize != request.bytes.len() {
+        let result = TxdLoadOperationResult {
+            checksum: request.checksum,
+            custom_model_id: -1,
+            status: -14,
+            txd_pool_slot: -1,
+            txd_resource_id: -1,
+        };
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .finish(request, false, result);
+        context.txd_load_queue_changed.notify_all();
+        return;
+    }
 
     let Some(custom_model_id) = request.model_ids.pop_front() else {
         let result = TxdLoadOperationResult {
@@ -2056,15 +2080,16 @@ fn download_worker(
                                         completed = true;
                                         break;
                                     }
-                                } else if unsafe {
-                                    custom_vehicle_adapter_complete_asset(
-                                        adapter,
-                                        job.asset_type,
-                                        job.checksum,
-                                        bytes.as_ptr(),
-                                        bytes.len(),
-                                    )
-                                } != 0
+                                } else if job.asset_type == ASSET_TYPE_DFF
+                                    && unsafe {
+                                        custom_vehicle_adapter_complete_asset(
+                                            adapter,
+                                            job.asset_type,
+                                            job.checksum,
+                                            bytes.as_ptr(),
+                                            bytes.len(),
+                                        )
+                                    } != 0
                                 {
                                     completed = true;
                                     break;
