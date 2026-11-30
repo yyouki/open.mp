@@ -1049,7 +1049,7 @@ unsafe extern "C" fn native_model_create_callback(
             native_model_slot,
             request.base_id,
         );
-        i32::from(status == 1 || status == 2)
+        if status == 1 || status == 2 { 1 } else { 0 }
     }))
     .unwrap_or(0)
 }
@@ -2423,6 +2423,10 @@ unsafe extern "system" fn native_game_tick_callback(
         {
             process_pending_txd_load(&context);
         }
+
+        // The native vehicle lifecycle owns model-info, DFF/clump, and TXD
+        // teardown. It runs only from this verified game-thread callback.
+        process_pending_vehicle_model_lifecycle(&context);
 
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
