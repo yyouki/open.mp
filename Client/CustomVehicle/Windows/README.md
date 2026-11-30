@@ -71,6 +71,13 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   every model sharing that TXD checksum. Failed or partial loads are not
   acknowledged; partial dictionaries use the native abort/streaming teardown
   path, and failed cleanup keeps the registry mapping retired.
+- Tags queued TXD work with a multiplayer-session generation. Disconnect or
+  reinitialization invalidates stale work, aborts any partially completed load,
+  and schedules already-loaded TXDs for game-thread teardown. The TXD pool
+  mapping remains reserved until both native pool and streaming-record vacancy
+  are verified.
+- Refuses ASI shutdown while TXD loads or cleanup operations remain pending, or
+  while the native TXD registry still owns mappings.
 - Exposes the pending TXD load count and the last load result for diagnostics.
 - Retries failed transfers with bounded attempts before asking the server for a
   fresh URL.
