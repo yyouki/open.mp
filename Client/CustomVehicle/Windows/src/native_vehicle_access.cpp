@@ -914,6 +914,7 @@ bool readVehicleBaseModelInfo(
         || !readTxdSlotDefinition(txd_pool, source_txd_slot, source_txd)
         || source_txd.rw_dictionary == 0u
         || source_txd.reference_count < 0
+        || source_txd.reference_count == std::numeric_limits<std::int16_t>::max()
         || !isTxdStreamingInfoLoadedFromMemory(source_txd_slot))
     {
         return false;
