@@ -478,7 +478,7 @@ impl TxdLoadQueueState {
     }
 
     fn has_capacity_for(&self, byte_count: usize) -> bool {
-        self.requests.len() + usize::from(self.processing) < MAX_PENDING_TXD_LOADS
+        self.requests.len() + if self.processing { 1 } else { 0 } < MAX_PENDING_TXD_LOADS
             && self
                 .buffered_bytes
                 .checked_add(byte_count)
@@ -517,7 +517,7 @@ impl TxdLoadQueueState {
     }
 
     fn pending_count(&self) -> usize {
-        self.requests.len() + usize::from(self.processing)
+        self.requests.len() + if self.processing { 1 } else { 0 }
     }
 
     fn has_pending_work(&self) -> bool {
