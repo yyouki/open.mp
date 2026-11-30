@@ -1086,8 +1086,39 @@ fn process_pending_txd_load(context: &BridgeContext) {
 
     let Some(custom_model_id) = request.model_ids.pop_front() else {
         // Every matching model was loaded by an earlier transfer in this
-        // connection. Still complete the server's newly queued transfer so
-        // its request/ACK state machine can advance without loading twice.
+        // connection. Complete the server request without loading a model twice.
+        {
+            let mut queue = context
+                .txd_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if request.connection_generation
+                != context.connection_generation.load(Ordering::Acquire)
+            {
+                drop(queue);
+                let cleanup_succeeded =
+                    abort_loaded_txd_models(context, &request.loaded_model_ids);
+                let result = TxdLoadOperationResult {
+                    checksum: request.checksum,
+                    custom_model_id: -1,
+                    status: if cleanup_succeeded { -15 } else { -10 },
+                    txd_pool_slot: -1,
+                    txd_resource_id: -1,
+                };
+                context
+                    .txd_load_queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .finish(request, false, result);
+                context.txd_load_queue_changed.notify_all();
+                return;
+            }
+
+            // Keep the current buffer counted as active, but allow a later
+            // transfer for this checksum to be queued before the ACK arrives.
+            queue.allow_next_transfer();
+        }
+
         let adapter = context.adapter();
         let completed = !adapter.is_null()
             && unsafe {
@@ -1106,15 +1137,36 @@ fn process_pending_txd_load(context: &BridgeContext) {
             .unwrap_or_else(|error| error.into_inner());
         let same_generation =
             request.connection_generation == context.connection_generation.load(Ordering::Acquire);
+
+        if completed && same_generation {
+            queue.record_loaded_models(&request.loaded_model_ids);
+        }
+
         let result = TxdLoadOperationResult {
             checksum: request.checksum,
             custom_model_id: -1,
-            status: if completed && same_generation { 2 } else if same_generation { -13 } else { -15 },
+            status: if completed && same_generation {
+                2
+            } else if same_generation {
+                -13
+            } else {
+                -15
+            },
             txd_pool_slot: -1,
             txd_resource_id: -1,
         };
-        queue.finish(request, false, result);
         drop(queue);
+
+        if !same_generation && !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+            // abort_loaded_txd_models has already retired and queued any cleanup
+            // it could not prove complete; preserve the diagnostic failure.
+        }
+
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .finish(request, false, result);
         context.txd_load_queue_changed.notify_all();
         return;
     };
