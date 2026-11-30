@@ -864,14 +864,35 @@ fn reserve_or_find_txd_slot(
     }
 }
 
+fn queue_txd_cleanup(
+    context: &BridgeContext,
+    custom_model_id: i32,
+    native_teardown_complete: bool,
+) {
+    context
+        .txd_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .queue_cleanup(custom_model_id, native_teardown_complete);
+    context.txd_load_queue_changed.notify_all();
+}
+
 fn abort_loaded_txd_models(context: &BridgeContext, model_ids: &[i32]) -> bool {
     let mut cleanup_succeeded = true;
     for custom_model_id in model_ids.iter().rev().copied() {
         let aborted = unsafe {
             custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
         } == 1;
-        if !aborted || !release_native_txd_slot_mapping(context, custom_model_id) {
+        if !aborted {
             retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
+            queue_txd_cleanup(context, custom_model_id, false);
+            cleanup_succeeded = false;
+            continue;
+        }
+
+        if !release_native_txd_slot_mapping(context, custom_model_id) {
+            retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
+            queue_txd_cleanup(context, custom_model_id, true);
             cleanup_succeeded = false;
         }
     }
@@ -941,6 +962,65 @@ fn load_txd_for_model(
     }
 }
 
+fn process_pending_txd_cleanup(context: &BridgeContext) -> bool {
+    let cleanup = context
+        .txd_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take_cleanup();
+    let Some(mut cleanup) = cleanup else {
+        return false;
+    };
+
+    if !cleanup.native_teardown_complete {
+        let aborted = unsafe {
+            custom_vehicle_windows_native_abort_txd_memory_load(cleanup.custom_model_id)
+        } == 1;
+        if aborted {
+            cleanup.native_teardown_complete = true;
+        } else {
+            // If GTA already removed the TXD and the backend ledger was cleared,
+            // accept only the exact native vacancy proof as completed teardown.
+            let registry = context.txd_slot_registry.load(Ordering::Acquire);
+            let mut slot = -1;
+            let mut resource_id = -1;
+            let has_mapping = !registry.is_null()
+                && unsafe {
+                    custom_vehicle_native_txd_slot_registry_find(
+                        registry,
+                        cleanup.custom_model_id,
+                        &mut slot,
+                        &mut resource_id,
+                    )
+                } == 1;
+            if !has_mapping
+                || unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(slot) } != 1
+            {
+                retire_txd_mapping_after_cleanup_failure(context, cleanup.custom_model_id);
+                context
+                    .txd_load_queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .requeue_cleanup(cleanup);
+                context.txd_load_queue_changed.notify_all();
+                return true;
+            }
+            cleanup.native_teardown_complete = true;
+        }
+    }
+
+    if !release_native_txd_slot_mapping(context, cleanup.custom_model_id) {
+        retire_txd_mapping_after_cleanup_failure(context, cleanup.custom_model_id);
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .requeue_cleanup(cleanup);
+    }
+    context.txd_load_queue_changed.notify_all();
+    true
+}
+
 fn process_pending_txd_load(context: &BridgeContext) {
     let request = {
         let mut queue = context
@@ -954,10 +1034,11 @@ fn process_pending_txd_load(context: &BridgeContext) {
     };
 
     if request.connection_generation != context.connection_generation.load(Ordering::Acquire) {
+        let cleanup_succeeded = abort_loaded_txd_models(context, &request.loaded_model_ids);
         let result = TxdLoadOperationResult {
             checksum: request.checksum,
             custom_model_id: -1,
-            status: -15,
+            status: if cleanup_succeeded { -15 } else { -10 },
             txd_pool_slot: -1,
             txd_resource_id: -1,
         };
@@ -971,10 +1052,11 @@ fn process_pending_txd_load(context: &BridgeContext) {
     }
 
     if request.expected_size as usize != request.bytes.len() {
+        let cleanup_succeeded = abort_loaded_txd_models(context, &request.loaded_model_ids);
         let result = TxdLoadOperationResult {
             checksum: request.checksum,
             custom_model_id: -1,
-            status: -14,
+            status: if cleanup_succeeded { -14 } else { -10 },
             txd_pool_slot: -1,
             txd_resource_id: -1,
         };
@@ -1049,12 +1131,16 @@ fn process_pending_txd_load(context: &BridgeContext) {
                 )
             } != 0;
 
-        if !completed {
-            if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
-                result.status = -10;
-            } else {
-                result.status = -13; // The session rejected completion; loaded TXDs were rolled back.
-            }
+        if completed {
+            context
+                .txd_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .record_loaded_models(&request.loaded_model_ids);
+        } else if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+            result.status = -10;
+        } else {
+            result.status = -13; // The session rejected completion; loaded TXDs were rolled back.
         }
     } else if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
         result.status = -10;
@@ -1300,7 +1386,9 @@ unsafe extern "system" fn native_game_tick_callback(
 
         // Manual TXD allocation/release has priority. Otherwise parse at most
         // one verified TXD model on this verified game-thread callback.
-        if !process_pending_txd_slot_operation(&context) {
+        if !process_pending_txd_slot_operation(&context)
+            && !process_pending_txd_cleanup(&context)
+        {
             process_pending_txd_load(&context);
         }
 
