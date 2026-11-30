@@ -832,8 +832,10 @@ bool readModelInfoPointer(
     bool require_writable_slot) noexcept
 {
     output_model_info = nullptr;
-    if (native_model_slot < FirstDynamicVehicleModelInfoSlot
-        || native_model_slot > LastVehicleModelInfoSlot)
+    // This low-level reader accepts any valid table index so it can read
+    // stock base models (400-611) as well as dynamic destinations. Public
+    // create/destroy APIs enforce the narrower dynamic-slot range themselves.
+    if (native_model_slot < 0 || native_model_slot > LastVehicleModelInfoSlot)
     {
         return false;
     }
