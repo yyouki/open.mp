@@ -869,7 +869,11 @@ impl DffLoadQueueState {
         for index in (0..self.assets.len()).rev() {
             if self.assets[index].model_ids.contains(&model_id) {
                 self.assets[index].model_ids.retain(|candidate| *candidate != model_id);
-                if self.assets[index].model_ids.is_empty() {
+                let all_remaining_attached = self.assets[index]
+                    .model_ids
+                    .iter()
+                    .all(|candidate| self.assets[index].attached_model_ids.contains(candidate));
+                if self.assets[index].model_ids.is_empty() || all_remaining_attached {
                     let removed = self.assets.remove(index).expect("DFF asset index exists");
                     self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes.len());
                 }
@@ -1586,7 +1590,9 @@ fn release_native_txd_slot_mapping(
         )
     } != 1
     {
-        return false;
+        // Idempotent teardown: once the portable registry no longer owns this
+        // model, there is no TXD slot this helper is allowed to release.
+        return true;
     }
 
     // Retire before native teardown so the mapping cannot be reused mid-cleanup.
@@ -1767,6 +1773,26 @@ fn process_pending_txd_cleanup(context: &BridgeContext) -> bool {
     };
 
     if !cleanup.native_teardown_complete {
+        let registry = context.txd_slot_registry.load(Ordering::Acquire);
+        let mut slot = -1;
+        let mut resource_id = -1;
+        let has_mapping = !registry.is_null()
+            && unsafe {
+                custom_vehicle_native_txd_slot_registry_find(
+                    registry,
+                    cleanup.custom_model_id,
+                    &mut slot,
+                    &mut resource_id,
+                )
+            } == 1;
+
+        if !has_mapping {
+            // Lifecycle retirement or an earlier cleanup may already have
+            // released this model's TXD mapping.
+            context.txd_load_queue_changed.notify_all();
+            return true;
+        }
+
         let aborted = unsafe {
             custom_vehicle_windows_native_abort_txd_memory_load(cleanup.custom_model_id)
         } == 1;
