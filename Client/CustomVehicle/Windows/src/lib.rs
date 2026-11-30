@@ -779,6 +779,16 @@ fn has_valid_txd_chunk_envelope(bytes: &[u8]) -> bool {
     chunk_id == 0x16 && payload_size as usize == bytes.len() - 12
 }
 
+fn is_manifest_txd_valid(
+    manifest: &CustomVehicleModelRequestV1,
+    bytes: &[u8],
+) -> bool {
+    manifest.model_type == 3
+        && manifest.txd_size as usize == bytes.len()
+        && manifest.txd_checksum == crc32(bytes)
+        && has_valid_txd_chunk_envelope(bytes)
+}
+
 fn execute_txd_memory_load(
     context: &BridgeContext,
     request: TxdMemoryLoadRequest,
@@ -2609,16 +2619,10 @@ pub unsafe extern "system" fn CustomVehicleWindows_RequestTxdMemoryLoad(
         return -1;
     };
 
-    if manifest.model_type != 3 || manifest.txd_size as usize != txd_size {
-        return -1;
-    }
-
     // The pointer validity is the caller's unsafe contract. Copy before returning
     // so the game-thread parser never depends on memory owned by an external caller.
     let source_bytes = unsafe { slice::from_raw_parts(txd_bytes, txd_size) };
-    if crc32(source_bytes) != manifest.txd_checksum
-        || !has_valid_txd_chunk_envelope(source_bytes)
-    {
+    if !is_manifest_txd_valid(&manifest, source_bytes) {
         return -1;
     }
 
