@@ -31,9 +31,12 @@ std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
  * be passed as a GTA table index, and this index is unrelated to a CTxdPool
  * slot or TXD streaming resource ID.
  *
- * Returns 1 only when the pointer at CModelInfo::ms_modelInfoPtrs[slot] is null,
- * 0 when occupied, -1 for an invalid slot, and -2 for an unsafe executable or
- * unreadable table range. Must run on the verified Windows x86 game thread.
+ * Returns 1 only when the pointer at CModelInfo::ms_modelInfoPtrs[slot] is
+ * null AND the same-index CStreamingInfo record matches CStreamingInfo::Init()
+ * (unlinked, zero flags/archive metadata, NOT_LOADED). Returns 0 when either
+ * condition is occupied/stale, -1 for an invalid slot, and -2 for an unsafe
+ * executable or unreadable table range. Must run on the verified Windows x86
+ * game thread.
  */
 std::int32_t custom_vehicle_windows_native_is_model_info_slot_vacant(
     std::int32_t native_model_slot) noexcept;
