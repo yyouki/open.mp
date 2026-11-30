@@ -71,6 +71,10 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   every model sharing that TXD checksum. Failed or partial loads are not
   acknowledged; partial dictionaries use the native abort/streaming teardown
   path, and failed cleanup keeps the registry mapping retired.
+- Late model manifests that reuse an existing DFF/TXD checksum re-queue the
+  shared asset immediately or after an active transfer's acknowledgement.
+  The next cache-backed download scans the expanded manifest and loads TXD
+  slots for model IDs that were not resident yet.
 - Tags queued TXD work with a multiplayer-session generation. Disconnect or
   reinitialization invalidates stale work, aborts any partially completed load,
   and schedules already-loaded TXDs for game-thread teardown. The TXD pool
