@@ -3715,6 +3715,15 @@ mod tests {
         assert!(queue.requests.is_empty());
         assert!(queue.loaded_models.is_empty());
         assert_eq!(queue.cleanup_requests.len(), 3);
+        // A partially loaded request is queued first because its TXDs were
+        // not yet published as fully completed when the session reset arrived.
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_125,
+                native_teardown_complete: false,
+            })
+        );
         assert_eq!(
             queue.take_cleanup(),
             Some(PendingTxdCleanup {
@@ -3726,13 +3735,6 @@ mod tests {
             queue.take_cleanup(),
             Some(PendingTxdCleanup {
                 custom_model_id: 30_124,
-                native_teardown_complete: false,
-            })
-        );
-        assert_eq!(
-            queue.take_cleanup(),
-            Some(PendingTxdCleanup {
-                custom_model_id: 30_125,
                 native_teardown_complete: false,
             })
         );
