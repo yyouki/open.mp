@@ -665,3 +665,24 @@ teardown, remove the pool entry, and reset the matching streaming record before
 the registry release can succeed. This API remains limited to the exact GTA SA
 1.0 US x86 executable profile; it does not enable native allocation on Android,
 AML, other architectures, or other GTA executable revisions.
+
+
+### Internal TXD memory-loader primitive
+
+The Windows x86 native backend now has an internal loader primitive that parses
+a caller-owned TXD buffer through the pinned GTA SA 1.0 US RenderWare memory
+stream and `CTxdStore::LoadTxd`. It validates the TXD pool ownership record,
+name hash, buffer range, and outer chunk envelope before calling native code.
+
+After a dictionary is created, it marks the paired TXD streaming record as
+loaded and holds one explicit loader reference. This is required because the
+native `CTxdStore::LoadTxd` routine does not set the streaming state itself;
+the final `CTxdStore::RemoveRef` must reach `CStreaming::RemoveModel` so
+GTA can destroy the dictionary and balance parent references.
+
+This is an internal native primitive only. It is not yet connected to the Rust
+game-thread operation queue or the verified download cache, and it does not
+register vehicle model-info, parse DFFs, attach clumps, or replace vehicles.
+The loader reference may be released only after model/clump references exist.
+An abort is allowed only while the loader owns the sole reference and uses
+GTA's streaming teardown path rather than directly destroying the dictionary.
