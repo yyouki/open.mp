@@ -2244,13 +2244,19 @@ extern "C" std::int32_t custom_vehicle_windows_native_finalize_released_txd_slot
         return -3;
     }
 
+    if (custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) == 1)
+    {
+        *ownership = BackendTxdSlotOwnership{};
+        return 1;
+    }
+
     TxdPoolLayout pool {};
     TxdDefProbeLayout definition {};
     if (!readValidatedTxdPool(pool)
         || !readTxdSlotDefinition(pool, txd_pool_slot, definition)
         || definition.name_hash != ownership->name_hash
         || definition.rw_dictionary != 0u
-        || definition.reference_count > 0
+        || definition.reference_count != 0
         || definition.parent_index != -1
         || !isTxdStreamingInfoInitialized(txd_pool_slot))
     {
