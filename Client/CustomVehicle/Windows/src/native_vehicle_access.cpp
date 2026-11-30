@@ -705,10 +705,7 @@ bool isModelStreamingInfoInitialized(std::int32_t native_model_slot) noexcept
         && info.image_id == 0u
         && info.cd_offset == 0u
         && info.cd_size == 0u
-        && info.load_state == StreamingLoadStateNotLoaded
-        && info.reserved[0] == 0u
-        && info.reserved[1] == 0u
-        && info.reserved[2] == 0u;
+        && info.load_state == StreamingLoadStateNotLoaded;
 }
 } // namespace
 
