@@ -131,7 +131,6 @@ struct BackendVehicleModelInfoOwnership
     std::int32_t native_model_slot = -1;
     std::int32_t base_model_id = -1;
     void* source_model_info = nullptr;
-    std::uint16_t source_reference_count_before = 0;
     bool source_reference_held = false;
     custom_vehicle::gta_sa::VehicleModelInfoLayout* clone = nullptr;
 };
@@ -1098,7 +1097,6 @@ extern "C" std::int32_t custom_vehicle_windows_native_create_vehicle_model_info(
     ownership.native_model_slot = native_model_slot;
     ownership.base_model_id = base_model_id;
     ownership.source_model_info = source_model_info;
-    ownership.source_reference_count_before = source_reference_count;
     ownership.source_reference_held = true;
     ownership.clone = clone;
 
@@ -1180,9 +1178,24 @@ extern "C" std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info
         static_cast<custom_vehicle::gta_sa::VehicleModelInfoLayout*>(ownership.source_model_info);
     custom_vehicle::gta_sa::VehicleModelInfoLayout source_snapshot {};
     std::memcpy(&source_snapshot, source_model_info, sizeof(source_snapshot));
-    const auto expected_source_reference_count =
-        static_cast<std::uint16_t>(ownership.source_reference_count_before + 1u);
-    if (source_snapshot.clump_model_info.base.reference_count != expected_source_reference_count)
+    // Other vehicles may add/remove references to the same stock base model
+    // while this clone is alive. Require a live reference to release, but do not
+    // compare the global model count with the value observed at clone creation.
+    const auto source_txd_slot = source_snapshot.clump_model_info.base.texture_dictionary_index;
+    if (source_snapshot.clump_model_info.base.reference_count == 0
+        || source_txd_slot < 0
+        || source_txd_slot >= TxdPoolSlotCount)
+    {
+        return 0;
+    }
+
+    TxdPoolLayout source_txd_pool {};
+    TxdDefProbeLayout source_txd {};
+    if (!readValidatedTxdPool(source_txd_pool)
+        || !readTxdSlotDefinition(source_txd_pool, source_txd_slot, source_txd)
+        || source_txd.rw_dictionary == 0u
+        || source_txd.reference_count <= 0
+        || !isTxdStreamingInfoLoadedFromMemory(source_txd_slot))
     {
         return 0;
     }
@@ -1204,15 +1217,11 @@ extern "C" std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info
         reinterpret_cast<ModelInfoReferenceFunction>(BaseModelInfoRemoveRefAddress);
     remove_model_reference(source_model_info);
 
-    custom_vehicle::gta_sa::VehicleModelInfoLayout source_after_release {};
-    std::memcpy(&source_after_release, source_model_info, sizeof(source_after_release));
-    const bool reference_restored =
-        source_after_release.clump_model_info.base.reference_count
-        == ownership.source_reference_count_before;
-
+    // RemoveRef must release exactly the reference retained by this clone.
+    // The native call is pinned to the verified 1.0 US x86 entry point.
     delete clone;
     ownership = BackendVehicleModelInfoOwnership {};
-    return reference_restored ? 1 : -3;
+    return 1;
 }
 
 extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
