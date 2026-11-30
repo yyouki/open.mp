@@ -462,9 +462,17 @@ struct TxdLoadOperationResult {
     txd_resource_id: i32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PendingTxdCleanup {
+    custom_model_id: i32,
+    native_teardown_complete: bool,
+}
+
 #[derive(Default)]
 struct TxdLoadQueueState {
     requests: VecDeque<PendingTxdLoadRequest>,
+    cleanup_requests: VecDeque<PendingTxdCleanup>,
+    loaded_models: Vec<i32>,
     processing: bool,
     active_checksum: Option<u32>,
     buffered_bytes: usize,
@@ -521,7 +529,45 @@ impl TxdLoadQueueState {
     }
 
     fn has_pending_work(&self) -> bool {
-        self.pending_count() != 0
+        self.pending_count() != 0 || !self.cleanup_requests.is_empty()
+    }
+
+    fn record_loaded_models(&mut self, model_ids: &[i32]) {
+        for model_id in model_ids.iter().copied() {
+            if !self.loaded_models.contains(&model_id) {
+                self.loaded_models.push(model_id);
+            }
+        }
+    }
+
+    fn queue_cleanup(&mut self, model_id: i32, native_teardown_complete: bool) {
+        if let Some(existing) = self
+            .cleanup_requests
+            .iter_mut()
+            .find(|request| request.custom_model_id == model_id)
+        {
+            existing.native_teardown_complete |= native_teardown_complete;
+            return;
+        }
+        self.cleanup_requests.push_back(PendingTxdCleanup {
+            custom_model_id: model_id,
+            native_teardown_complete,
+        });
+    }
+
+    fn take_cleanup(&mut self) -> Option<PendingTxdCleanup> {
+        self.cleanup_requests.pop_front()
+    }
+
+    fn requeue_cleanup(&mut self, request: PendingTxdCleanup) {
+        self.queue_cleanup(request.custom_model_id, request.native_teardown_complete);
+    }
+
+    fn schedule_loaded_model_cleanup(&mut self) {
+        let loaded = std::mem::take(&mut self.loaded_models);
+        for model_id in loaded {
+            self.queue_cleanup(model_id, false);
+        }
     }
 
     fn clear_waiting(&mut self) {
@@ -532,6 +578,7 @@ impl TxdLoadQueueState {
             .sum::<usize>();
         self.requests.clear();
         self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
+        self.schedule_loaded_model_cleanup();
     }
 }
 
