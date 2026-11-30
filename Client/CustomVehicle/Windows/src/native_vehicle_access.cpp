@@ -690,21 +690,6 @@ extern "C" std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
         return 0;
     }
 
-    // A completed native TXD teardown may already have removed the pool entry
-    // after CStreaming::RemoveModel reset its CStreamingInfo record.
-    // Confirm both native structures before clearing our stale ownership marker.
-    const auto initial_vacancy =
-        custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot);
-    if (initial_vacancy == 1)
-    {
-        AllocatedTxdSlotsByThisBackend[slot_index] = BackendTxdSlotOwnership{};
-        return 1;
-    }
-    if (initial_vacancy < 0)
-    {
-        return initial_vacancy;
-    }
-
     TxdPoolLayout pool {};
     if (!readValidatedTxdPool(pool)
         || !isAllocatedTxdSlotEmptyAndSafe(pool, txd_pool_slot, ownership.name_hash))
