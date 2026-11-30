@@ -35,6 +35,28 @@ std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
 std::int32_t custom_vehicle_windows_native_is_txd_slot_vacant(
     std::int32_t txd_pool_slot) noexcept;
 
+/*
+ * Allocates one empty CTxdPool slot for a custom model on the verified game thread.
+ * The paired CStreamingInfo entry must already be in its initialized NOT_LOADED state.
+ * Returns 1 on success, 0 when no candidate is available, -1 for invalid input,
+ * -2 for an unsafe native profile/layout, and -3 when post-allocation verification fails.
+ */
+std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
+    std::int32_t custom_model_id,
+    std::int32_t* output_txd_pool_slot) noexcept;
+
+/*
+ * Confirms release of a TXD slot previously allocated by this backend. If the pool
+ * entry is still present, rollback is permitted only with a null dictionary, zero
+ * references, no parent, and a reset streaming record. If a completed loaded-TXD
+ * teardown has already removed the pool entry and reset its streaming record, this
+ * clears the backend's stale ownership marker. Active/partially loaded or foreign
+ * TXD slots are refused. Must run on the verified game thread. Returns 1 after
+ * vacancy is verified, 0 when refused, and negative values for invalid/unsafe state.
+ */
+std::int32_t custom_vehicle_windows_native_rollback_empty_txd_slot(
+    std::int32_t txd_pool_slot) noexcept;
+
 #ifdef __cplusplus
 }
 #endif
