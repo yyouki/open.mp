@@ -204,6 +204,23 @@ It is evidence only: it provides no function addresses and is not used to
 dereference live game memory. The native backend must still verify the loaded
 GTA executable profile before using any game structure or function.
 
+Two additional read-only native preflights are available in
+`Windows/include/custom_vehicle_windows_native.hpp`:
+
+- `custom_vehicle_windows_native_is_model_info_slot_vacant(slot)` accepts
+  only native model-info slots `612-19999` and returns vacant only if the
+  corresponding `CModelInfo::ms_modelInfoPtrs` entry is null. It does not
+  reserve or publish a model-info pointer.
+- `custom_vehicle_windows_native_get_vehicle_structure_pool_status(...)`
+  validates the 50-entry `CVehicleStructure` pool header/storage/slot-state
+  layout and reports the current free count. This is only a snapshot, not a
+  reservation; a future attach callback must call it and attempt `SetClump`
+  in the same verified game-thread tick.
+
+These probes do not allocate a `CVehicleModelInfo`, parse a DFF, allocate a
+`CVehicleStructure`, or attach a clump. They are preconditions for the next
+native model-info and DFF lifecycle milestone, not an enabled renderer.
+
 `prepareVehicleModelInfoClone()` is a pure preparation helper for a copied
 `0x308` vehicle interface. It accepts only the pinned GTA SA 1.0 US vehicle
 vtable and a TXD pool slot in `0-4999`. It resets the reference count, 2D-effect
