@@ -934,11 +934,7 @@ fn load_txd_for_model(
             status = -11; // Empty slot rollback could not be confirmed.
         }
     } else if native_status == 3 {
-        let aborted = unsafe {
-            custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
-        } == 1;
-        if !aborted || !release_native_txd_slot_mapping(context, custom_model_id) {
-            retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
+        if !abort_loaded_txd_models(context, &[custom_model_id]) {
             status = -10; // Keep partial native state reserved for safe cleanup.
         }
     } else if native_status == -1 || native_status == -2 {
@@ -1146,12 +1142,22 @@ fn process_pending_txd_load(context: &BridgeContext) {
         result.status = -10;
     }
 
+    let should_retry = result.status == 0 || result.status == 3;
     context
         .txd_load_queue
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .finish(request, false, result);
     context.txd_load_queue_changed.notify_all();
+
+    // A parse failure whose native rollback completed can safely return the
+    // active transfer to the existing bounded download retry state machine.
+    if should_retry {
+        let adapter = context.adapter();
+        if !adapter.is_null() {
+            unsafe { custom_vehicle_adapter_retry_active_asset(adapter) };
+        }
+    }
 }
 
 fn process_pending_txd_slot_operation(context: &BridgeContext) -> bool {
