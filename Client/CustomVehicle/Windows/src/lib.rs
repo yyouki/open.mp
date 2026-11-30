@@ -478,7 +478,7 @@ impl TxdLoadQueueState {
     }
 
     fn has_capacity_for(&self, byte_count: usize) -> bool {
-        self.requests.len() + if self.processing { 1 } else { 0 } < MAX_PENDING_TXD_LOADS
+        self.requests.len() + (if self.processing { 1 } else { 0 }) < MAX_PENDING_TXD_LOADS
             && self
                 .buffered_bytes
                 .checked_add(byte_count)
@@ -517,7 +517,7 @@ impl TxdLoadQueueState {
     }
 
     fn pending_count(&self) -> usize {
-        self.requests.len() + if self.processing { 1 } else { 0 }
+        self.requests.len() + (if self.processing { 1 } else { 0 })
     }
 
     fn has_pending_work(&self) -> bool {
@@ -3225,6 +3225,7 @@ mod tests {
         let request = PendingTxdLoadRequest {
             checksum: 0x1234,
             expected_size: 4,
+            connection_generation: 7,
             bytes: Arc::new(vec![1, 2, 3, 4]),
             model_ids: vec![30_123, 30_124].into(),
             loaded_model_ids: Vec::new(),
