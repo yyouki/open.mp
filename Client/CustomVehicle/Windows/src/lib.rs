@@ -1066,10 +1066,11 @@ fn process_pending_txd_load(context: &BridgeContext) {
     }
 
     let Some(custom_model_id) = request.model_ids.pop_front() else {
+        let cleanup_succeeded = abort_loaded_txd_models(context, &request.loaded_model_ids);
         let result = TxdLoadOperationResult {
             checksum: request.checksum,
             custom_model_id: -1,
-            status: -12,
+            status: if cleanup_succeeded { -12 } else { -10 },
             txd_pool_slot: -1,
             txd_resource_id: -1,
         };
@@ -1088,55 +1089,65 @@ fn process_pending_txd_load(context: &BridgeContext) {
     if result.status == 1 || result.status == 2 {
         request.loaded_model_ids.push(custom_model_id);
 
-        // A disconnect can race this synchronous game-thread parse. Never
-        // carry the remaining model IDs into a later connection generation.
-        if request.connection_generation != context.connection_generation.load(Ordering::Acquire) {
+        if !request.model_ids.is_empty() {
+            // Requeue only while the same multiplayer session still owns this transfer.
+            let mut queue = context
+                .txd_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if request.connection_generation == context.connection_generation.load(Ordering::Acquire) {
+                queue.finish(request, true, result);
+                drop(queue);
+                context.txd_load_queue_changed.notify_all();
+                return;
+            }
+            drop(queue);
+
             if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
                 result.status = -10;
             } else {
                 result.status = -15;
             }
-            context
-                .txd_load_queue
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .finish(request, false, result);
-            context.txd_load_queue_changed.notify_all();
-            return;
-        }
-
-        if !request.model_ids.is_empty() {
-            context
-                .txd_load_queue
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .finish(request, true, result);
-            context.txd_load_queue_changed.notify_all();
-            return;
-        }
-
-        let adapter = context.adapter();
-        let completed = !adapter.is_null()
-            && unsafe {
-                custom_vehicle_adapter_complete_asset(
-                    adapter,
-                    ASSET_TYPE_TXD,
-                    request.checksum,
-                    request.bytes.as_ptr(),
-                    request.bytes.len(),
-                )
-            } != 0;
-
-        if completed {
-            context
-                .txd_load_queue
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .record_loaded_models(&request.loaded_model_ids);
-        } else if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
-            result.status = -10;
         } else {
-            result.status = -13; // The session rejected completion; loaded TXDs were rolled back.
+            let adapter = context.adapter();
+            let completed = !adapter.is_null()
+                && unsafe {
+                    custom_vehicle_adapter_complete_asset(
+                        adapter,
+                        ASSET_TYPE_TXD,
+                        request.checksum,
+                        request.bytes.as_ptr(),
+                        request.bytes.len(),
+                    )
+                } != 0;
+
+            if completed {
+                // Publish ownership while holding the queue lock. Session reset
+                // takes the same lock before advancing its generation, so either
+                // this model is recorded for disconnect cleanup or it is aborted.
+                let mut queue = context
+                    .txd_load_queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if request.connection_generation == context.connection_generation.load(Ordering::Acquire) {
+                    queue.record_loaded_models(&request.loaded_model_ids);
+                    queue.finish(request, false, result);
+                    drop(queue);
+                    context.txd_load_queue_changed.notify_all();
+                    return;
+                }
+                drop(queue);
+
+                if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+                    result.status = -10;
+                } else {
+                    result.status = -15;
+                }
+            } else if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+                result.status = -10;
+            } else {
+                result.status = -13; // The session rejected completion; loaded TXDs were rolled back.
+            }
         }
     } else if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
         result.status = -10;
