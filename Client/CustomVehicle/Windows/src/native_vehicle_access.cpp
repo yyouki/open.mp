@@ -1273,9 +1273,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info
 namespace
 {
 inline constexpr std::uint16_t VehicleCollisionOwnershipMask =
-    custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
-    | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag
-    | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag;
+    custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag
+    | custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
+    | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag
+    | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag;
 
 bool restoreSharedVehicleCollision(
     BackendVehicleModelInfoOwnership& ownership) noexcept
