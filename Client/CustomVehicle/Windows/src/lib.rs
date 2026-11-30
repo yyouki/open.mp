@@ -675,6 +675,30 @@ impl TxdLoadQueueState {
         self.queue_cleanup(request.custom_model_id, request.native_teardown_complete);
     }
 
+    fn clear_waiting_for_lifecycle(&mut self) {
+        let waiting_bytes = self
+            .requests
+            .iter()
+            .map(|request| request.bytes.len())
+            .sum::<usize>();
+        let partial_ids = self
+            .requests
+            .iter()
+            .flat_map(|request| request.loaded_model_ids.iter().copied())
+            .collect::<Vec<_>>();
+
+        self.requests.clear();
+        self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
+        self.loaded_models.clear();
+
+        // The native model lifecycle retirement callback owns all manifest
+        // models. Keep any unresolved partial cleanup records from earlier
+        // parser failures, but do not queue the same model twice here.
+        for model_id in partial_ids {
+            self.queue_cleanup(model_id, false);
+        }
+    }
+
     fn schedule_loaded_model_cleanup(&mut self) {
         let loaded = std::mem::take(&mut self.loaded_models);
         for model_id in loaded {
@@ -758,10 +782,7 @@ impl DffLoadQueueState {
             .map(|asset| Arc::clone(&asset.bytes))
     }
 
-    fn enqueue(
-        &mut self,
-        request: PendingDffAsset,
-    ) {
+    fn enqueue(&mut self, request: PendingDffAsset) {
         if let Some(existing) = self.assets.iter_mut().find(|asset| {
             asset.checksum == request.checksum
                 && asset.expected_size == request.expected_size
@@ -771,12 +792,25 @@ impl DffLoadQueueState {
                 if !existing.model_ids.contains(&model_id) {
                     existing.model_ids.push(model_id);
                 }
+                self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
             }
             return;
         }
 
+        for model_id in request.model_ids.iter().copied() {
+            self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+        }
         self.buffered_bytes = self.buffered_bytes.saturating_add(request.bytes.len());
         self.assets.push_back(request);
+    }
+
+    fn remove_asset(&mut self, checksum: u32, generation: u32) {
+        if let Some(index) = self.assets.iter().position(|asset| {
+            asset.checksum == checksum && asset.connection_generation == generation
+        }) {
+            let removed = self.assets.remove(index).expect("matched DFF asset exists");
+            self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes.len());
+        }
     }
 
     fn has_capacity_for(&self, byte_count: usize) -> bool {
@@ -1711,7 +1745,7 @@ impl BridgeContext {
         // Advance the generation under the same lock used to publish loaded
         // models. This makes disconnect cleanup atomic with load completion.
         self.connection_generation.fetch_add(1, Ordering::AcqRel);
-        queue.clear_waiting();
+        queue.clear_waiting_for_lifecycle();
 
         self.dff_load_queue
             .lock()
