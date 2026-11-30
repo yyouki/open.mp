@@ -447,6 +447,7 @@ struct NativeTxdSlotCallbackContext {
 struct PendingTxdLoadRequest {
     checksum: u32,
     expected_size: u32,
+    connection_generation: u32,
     bytes: Arc<Vec<u8>>,
     model_ids: VecDeque<i32>,
     loaded_model_ids: Vec<i32>,
@@ -541,6 +542,7 @@ struct BridgeContext {
     txd_slot_operations: Mutex<TxdSlotOperationState>,
     txd_load_queue: Mutex<TxdLoadQueueState>,
     txd_load_queue_changed: Condvar,
+    connection_generation: AtomicU32,
     hooks_ready: AtomicBool,
     outgoing: Sender<WorkerMessage<OutgoingRpc>>,
     downloads: Sender<WorkerMessage<DownloadJob>>,
@@ -870,11 +872,14 @@ fn load_txd_for_model(
         }
     } else if native_status == -1 || native_status == -2 {
         // These codes are returned before RenderWare parsing mutates the slot.
-        // Attempt the ordinary empty-slot rollback; if the profile no longer
-        // allows it, the registry remains retired rather than being reused.
+        // Attempt empty-slot rollback; profile failure leaves the mapping retired.
         if !release_native_txd_slot_mapping(context, custom_model_id) {
             status = -11;
         }
+    } else if native_status < 0 {
+        // Ownership/reference mismatches are ambiguous: do not guess that the
+        // native slot is empty, and never expose it for another allocation.
+        retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
     }
 
     TxdLoadOperationResult {
@@ -897,6 +902,23 @@ fn process_pending_txd_load(context: &BridgeContext) {
     let Some(mut request) = request else {
         return;
     };
+
+    if request.connection_generation != context.connection_generation.load(Ordering::Acquire) {
+        let result = TxdLoadOperationResult {
+            checksum: request.checksum,
+            custom_model_id: -1,
+            status: -15,
+            txd_pool_slot: -1,
+            txd_resource_id: -1,
+        };
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .finish(request, false, result);
+        context.txd_load_queue_changed.notify_all();
+        return;
+    }
 
     if request.expected_size as usize != request.bytes.len() {
         let result = TxdLoadOperationResult {
@@ -937,6 +959,24 @@ fn process_pending_txd_load(context: &BridgeContext) {
 
     if result.status == 1 || result.status == 2 {
         request.loaded_model_ids.push(custom_model_id);
+
+        // A disconnect can race this synchronous game-thread parse. Never
+        // carry the remaining model IDs into a later connection generation.
+        if request.connection_generation != context.connection_generation.load(Ordering::Acquire) {
+            if !abort_loaded_txd_models(context, &request.loaded_model_ids) {
+                result.status = -10;
+            } else {
+                result.status = -15;
+            }
+            context
+                .txd_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .finish(request, false, result);
+            context.txd_load_queue_changed.notify_all();
+            return;
+        }
+
         if !request.model_ids.is_empty() {
             context
                 .txd_load_queue
@@ -1418,6 +1458,7 @@ fn initialize() {
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
         txd_load_queue: Mutex::new(TxdLoadQueueState::default()),
         txd_load_queue_changed: Condvar::new(),
+        connection_generation: AtomicU32::new(0),
         hooks_ready: AtomicBool::new(false),
         outgoing: outgoing_tx,
         downloads: download_tx,
@@ -1881,6 +1922,7 @@ fn enqueue_verified_txd_load(
     let request = PendingTxdLoadRequest {
         checksum: job.checksum,
         expected_size: job.expected_size,
+        connection_generation: context.connection_generation.load(Ordering::Acquire),
         bytes: Arc::new(bytes),
         model_ids: model_ids.into_iter().collect(),
         loaded_model_ids: Vec::new(),
@@ -1976,12 +2018,14 @@ fn outgoing_worker(
         while let Ok(event) = connection_events.try_recv() {
             match event {
                 ConnectionEvent::GameInitialized => {
+                    context.connection_generation.fetch_add(1, Ordering::AcqRel);
                     context.clear_pending_vehicles();
                     context.clear_waiting_txd_loads();
                     init_game_seen = true;
                     disconnect_latched = false;
                 }
                 ConnectionEvent::Disconnected => {
+                    context.connection_generation.fetch_add(1, Ordering::AcqRel);
                     context.clear_pending_vehicles();
                     context.clear_waiting_txd_loads();
                     init_game_seen = false;
