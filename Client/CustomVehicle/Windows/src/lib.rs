@@ -474,15 +474,18 @@ struct TxdLoadQueueState {
     cleanup_requests: VecDeque<PendingTxdCleanup>,
     loaded_models: Vec<i32>,
     processing: bool,
-    active_checksum: Option<u32>,
+    active_checksum: Option<(u32, u32)>,
     buffered_bytes: usize,
     result: Option<TxdLoadOperationResult>,
 }
 
 impl TxdLoadQueueState {
-    fn contains_checksum(&self, checksum: u32) -> bool {
-        self.active_checksum == Some(checksum)
-            || self.requests.iter().any(|request| request.checksum == checksum)
+    fn contains_checksum(&self, checksum: u32, connection_generation: u32) -> bool {
+        self.active_checksum == Some((checksum, connection_generation))
+            || self.requests.iter().any(|request| {
+                request.checksum == checksum
+                    && request.connection_generation == connection_generation
+            })
     }
 
     fn has_capacity_for(&self, byte_count: usize) -> bool {
@@ -504,7 +507,7 @@ impl TxdLoadQueueState {
         }
         let request = self.requests.pop_front()?;
         self.processing = true;
-        self.active_checksum = Some(request.checksum);
+        self.active_checksum = Some((request.checksum, request.connection_generation));
         Some(request)
     }
 
@@ -2089,6 +2092,7 @@ fn enqueue_verified_txd_load(
         loaded_model_ids: Vec::new(),
     };
     let byte_count = request.bytes.len();
+    let request_generation = request.connection_generation;
     let mut queue = context
         .txd_load_queue
         .lock()
@@ -2098,7 +2102,7 @@ fn enqueue_verified_txd_load(
         if context.stopping.load(Ordering::Acquire) {
             return false;
         }
-        if queue.contains_checksum(job.checksum) {
+        if queue.contains_checksum(job.checksum, request_generation) {
             return true;
         }
         if queue.has_capacity_for(byte_count) {
@@ -3394,7 +3398,7 @@ mod tests {
         let mut active = queue.take().expect("queued request should be taken");
         assert_eq!(queue.pending_count(), 1);
         assert!(queue.processing);
-        assert_eq!(queue.active_checksum, Some(0x1234));
+        assert_eq!(queue.active_checksum, Some((0x1234, 7)));
 
         active.model_ids.pop_front();
         queue.finish(
