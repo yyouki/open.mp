@@ -4318,6 +4318,69 @@ pub extern "system" fn CustomVehicleWindows_PendingVehicleModelIdOnGameThread() 
         .unwrap_or(-1)
 }
 
+/// Returns the read-only live-vehicle model-swap preflight status.
+/// 1 means dispatch/type/clone ownership checks passed; 0 means pending or
+/// incompatible; negative values report invalid input, unsafe memory, or
+/// native ownership mismatch. This function never changes the vehicle model.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleSwapPreflightStatusOnGameThread() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| {
+            context
+                .pending_vehicle_swap_preflight_status_on_game_thread
+                .load(Ordering::Acquire)
+        })
+        .unwrap_or(0)
+}
+
+/// Returns the exact GTA SA 1.0 US vehicle vtable address from the latest preflight.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleEntityVTableOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_entity_vtable_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the verified SetModelIndex function address; this is diagnostic only.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleSetModelIndexAddressOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_set_model_index_address_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the matching CVehicleModelInfo vehicle type from the preflight, or -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleTypeOnGameThread() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_vehicle_type_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(-1)
+}
+
+/// Returns the verified dispatch family (0 unknown, 1 automobile, 2 bike,
+/// 3 boat, 4 train) from the latest read-only preflight.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleDispatchFamilyOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_dispatch_family_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
 /// Queues a read-only CTxdPool/CStreamingInfo vacancy probe for the next game tick.
 #[unsafe(no_mangle)]
 pub extern "system" fn CustomVehicleWindows_RequestTxdPoolSlotProbe(slot: i32) -> i32 {
