@@ -21,7 +21,22 @@ static_assert(offsetof(custom_vehicle::gta_sa::TxdDefLayout, parent_index) == 0x
 static_assert(offsetof(custom_vehicle::gta_sa::TxdDefLayout, name_hash) == 0x08);
 
 static_assert(custom_vehicle::gta_sa::VehicleEntitySetModelIndexVtableSlot == 5);
+static_assert(custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectVtableSlot == 8);
+static_assert(custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectAddress == 0x006D6410u);
 static_assert(custom_vehicle::gta_sa::VehicleEntityDispatchProfiles.size() == 10);
+constexpr bool allVehicleDispatchProfilesUseVerifiedDeleteRwObject() noexcept
+{
+    for (const auto& profile : custom_vehicle::gta_sa::VehicleEntityDispatchProfiles)
+    {
+        if (profile.delete_rw_object_address
+            != custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectAddress)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(allVehicleDispatchProfilesUseVerifiedDeleteRwObject());
 static_assert(
     custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871120u).set_model_index_address
     == 0x006A6590u);
