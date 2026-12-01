@@ -89,6 +89,7 @@ const NATIVE_ATTACH_PENDING: i32 = 2;
 const NATIVE_MODEL_BACKEND_RELEASED: i32 = 4;
 const NATIVE_MODEL_BACKEND_NOT_FOUND: i32 = 0;
 const NATIVE_MODEL_BACKEND_INVALID_REQUEST: i32 = -1;
+const NATIVE_MODEL_BACKEND_REPLACEMENT_REQUIRED: i32 = -5;
 const NATIVE_MODEL_BACKEND_RETIRING: i32 = -4;
 const NATIVE_MODEL_BACKEND_IN_USE: i32 = -9;
 const NATIVE_MODEL_BACKEND_CLEANUP_PENDING: i32 = -10;
@@ -1493,6 +1494,15 @@ fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .mark_failed(model.new_id);
+        } else if status == NATIVE_MODEL_BACKEND_REPLACEMENT_REQUIRED {
+            // The manifest changed while an older generation still owns the
+            // same custom ID. Retire the old native clone first; after cleanup,
+            // the current manifest entry is re-registered and activated.
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .requeue_retiring(model.new_id);
         } else if status == NATIVE_MODEL_BACKEND_CLEANUP_PENDING
             || status == NATIVE_MODEL_BACKEND_RETIRING
         {
