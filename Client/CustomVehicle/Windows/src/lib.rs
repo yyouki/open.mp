@@ -260,6 +260,7 @@ const _: [(); 16] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1
 struct ActiveVehicleBinding {
     gta_handle: i32,
     binding: CustomVehicleVehicleModelBindingV1,
+    swap_verified: bool,
 }
 
 #[derive(Default)]
@@ -276,7 +277,12 @@ impl VehicleBindingState {
             .copied()
     }
 
-    fn record(&mut self, gta_handle: i32, binding: CustomVehicleVehicleModelBindingV1) -> bool {
+    fn record(
+        &mut self,
+        gta_handle: i32,
+        binding: CustomVehicleVehicleModelBindingV1,
+        swap_verified: bool,
+    ) -> bool {
         if binding.vehicle_id == 0
             || binding.vehicle_id >= 2000
             || binding.reserved != 0
@@ -291,12 +297,17 @@ impl VehicleBindingState {
             entry.binding.vehicle_id == binding.vehicle_id
         }) {
             if existing.gta_handle == gta_handle && existing.binding == binding {
+                existing.swap_verified |= swap_verified;
                 return true;
             }
             return false;
         }
 
-        self.active.push(ActiveVehicleBinding { gta_handle, binding });
+        self.active.push(ActiveVehicleBinding {
+            gta_handle,
+            binding,
+            swap_verified,
+        });
         true
     }
 
