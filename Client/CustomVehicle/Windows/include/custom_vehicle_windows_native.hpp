@@ -58,6 +58,34 @@ std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_swap(
     std::uint8_t* output_dispatch_family) noexcept;
 
 /*
+ * Performs one guarded, synchronous GTA SA 1.0 US vehicle model swap on the
+ * verified game thread. The existing entity must still use expected_base_model_id;
+ * the custom clone must be owned by this backend and have an attached clump.
+ *
+ * Before mutation the transaction snapshots the vehicle extras, the 15-entry
+ * CVehicle upgrade-model list, and the active remap. It rejects any upgrade or
+ * remap that cannot be proven compatible with the target model. It then calls
+ * the live vtable's DeleteRwObject (slot 8) and class-specific SetModelIndex
+ * (slot 5), restores extras/remap/upgrades, and verifies the resulting model
+ * and visual state. A failed target attach attempts to reconstruct the stock
+ * base model and its original visual state before reporting failure.
+ *
+ * Returns 1 after a verified swap, 0 when preflight/state compatibility is not
+ * ready and no mutation was performed, -1 for invalid arguments, -2 for an
+ * unsafe executable/memory profile, -3 for native ownership mismatch, -4 when
+ * the swap failed but stock-model rollback was verified, and -5 when native
+ * teardown/rollback could not be proven complete. Callers must retain the
+ * VehicleModelBinding lease on -5 and must not retire the custom model while
+ * the entity may still reference it. Must run on the verified Windows x86
+ * GTA SA 1.0 US game thread.
+ */
+std::int32_t custom_vehicle_windows_native_swap_vehicle_model(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t expected_base_model_id,
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept;
+
+/*
  * Read-only native model-info table vacancy check for the separate GTA model
  * slot namespace (612-19999). The server's custom ID (30001-32767) must never
  * be passed as a GTA table index, and this index is unrelated to a CTxdPool
