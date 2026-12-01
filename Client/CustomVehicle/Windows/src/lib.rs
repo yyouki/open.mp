@@ -695,16 +695,17 @@ impl TxdLoadQueueState {
             .iter()
             .map(|request| request.bytes.len())
             .sum::<usize>();
-        // Include fully loaded models too. Disconnect can race between
-        // TXD completion and the lifecycle tick that registers the manifest ID.
-        // The registry may own a native TXD slot even when no lifecycle entry
-        // exists yet, so clearing loaded_models without queuing it would leak it.
-        let mut partial_ids = self.loaded_models.clone();
-        partial_ids.extend(
-            self.requests
-                .iter()
-                .flat_map(|request| request.loaded_model_ids.iter().copied()),
-        );
+        let mut partial_ids = self
+            .requests
+            .iter()
+            .flat_map(|request| request.loaded_model_ids.iter().copied())
+            .collect::<Vec<_>>();
+
+        // Include fully loaded models too. Disconnect can race between TXD
+        // completion and the lifecycle tick that registers the manifest ID.
+        // Preserve partial-transfer cleanup order, then append resident models;
+        // queue_cleanup deduplicates IDs already present in both collections.
+        partial_ids.extend(self.loaded_models.iter().copied());
 
         self.requests.clear();
         self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
@@ -5136,7 +5137,7 @@ mod tests {
             loaded_model_ids: vec![30_125],
         });
 
-        queue.clear_waiting();
+        queue.clear_waiting_for_lifecycle();
         assert!(queue.requests.is_empty());
         assert!(queue.loaded_models.is_empty());
         assert_eq!(queue.cleanup_requests.len(), 3);
