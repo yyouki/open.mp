@@ -1753,7 +1753,11 @@ fn abort_loaded_txd_models(context: &BridgeContext, model_ids: &[i32]) -> bool {
         let aborted = unsafe {
             custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
         } == 1;
-        if !aborted {
+        let finalized = !aborted
+            && unsafe {
+                custom_vehicle_windows_native_finalize_released_txd_slot(custom_model_id)
+            } == 1;
+        if !aborted && !finalized {
             retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
             queue_txd_cleanup(context, custom_model_id, false);
             cleanup_succeeded = false;
@@ -1862,11 +1866,15 @@ fn process_pending_txd_cleanup(context: &BridgeContext) -> bool {
         let aborted = unsafe {
             custom_vehicle_windows_native_abort_txd_memory_load(cleanup.custom_model_id)
         } == 1;
-        if aborted {
+        let finalized = !aborted
+            && unsafe {
+                custom_vehicle_windows_native_finalize_released_txd_slot(cleanup.custom_model_id)
+            } == 1;
+        if aborted || finalized {
             cleanup.native_teardown_complete = true;
         } else {
-            // If GTA already removed the TXD and the backend ledger was cleared,
-            // accept only the exact native vacancy proof as completed teardown.
+            // If abort/finalization did not complete, accept only an exact native
+            // vacancy proof. Otherwise retain the retired mapping for another tick.
             let registry = context.txd_slot_registry.load(Ordering::Acquire);
             let mut slot = -1;
             let mut resource_id = -1;
