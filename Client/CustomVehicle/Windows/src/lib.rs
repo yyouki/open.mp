@@ -4852,7 +4852,22 @@ mod tests {
     #[test]
     fn lifecycle_retires_old_model_before_registering_replacement_generation() {
         let mut lifecycle = VehicleLifecycleState::default();
-        lifecycle.register_model(30_501);
+        let old_generation = CustomVehicleModelRequestV1 {
+            model_type: 1,
+            base_id: 411,
+            new_id: 30_501,
+            dff_checksum: 0x1111_2222,
+            txd_checksum: 0x3333_4444,
+            dff_size: 100,
+            txd_size: 40,
+            ..CustomVehicleModelRequestV1::default()
+        };
+        let mut replacement_generation = old_generation;
+        replacement_generation.base_id = 415;
+        replacement_generation.dff_checksum = 0xAAAA_BBBB;
+        replacement_generation.txd_checksum = 0xCCCC_DDDD;
+
+        assert!(lifecycle.register_model(&old_generation));
         lifecycle.mark_failed(30_501);
         assert!(lifecycle.is_failed(30_501));
 
@@ -4867,10 +4882,22 @@ mod tests {
         lifecycle.finish_retiring(30_501);
         assert!(!lifecycle.has_pending_retirement());
 
-        // The manifest's new generation can be registered after old native
-        // ownership has been fully retired.
-        lifecycle.register_model(30_501);
+        // A changed manifest may be registered after the old generation's
+        // native TXD/model-info ownership has been completely retired.
+        assert!(lifecycle.register_model(&replacement_generation));
         assert!(!lifecycle.is_failed(30_501));
+        assert!(!lifecycle.has_pending_retirement());
+
+        // Detect a same-ID replacement even before the C++ controller has
+        // allocated a model-info entry for the current manifest generation.
+        let mut third_generation = replacement_generation;
+        third_generation.dff_checksum = 0xDEAD_BEEF;
+        assert!(!lifecycle.register_model(&third_generation));
+        assert_eq!(lifecycle.take_retiring(), Some(30_501));
+        assert!(!lifecycle.register_model(&third_generation));
+        lifecycle.finish_retiring(30_501);
+        assert!(lifecycle.register_model(&third_generation));
+        assert!(lifecycle.register_model(&third_generation));
         assert!(!lifecycle.has_pending_retirement());
     }
 
