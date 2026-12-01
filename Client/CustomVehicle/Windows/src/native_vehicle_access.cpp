@@ -2179,6 +2179,524 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
     return 1;
 }
 
+namespace
+{
+bool readVehicleUpgradeState(
+    void* vehicle,
+    VehicleUpgradeStateLayout& output,
+    EntityProbeLayout& entity_snapshot) noexcept
+{
+    output = VehicleUpgradeStateLayout {};
+    entity_snapshot = EntityProbeLayout {};
+    if (!isCommittedReadableRange(vehicle, sizeof(EntityProbeLayout)))
+    {
+        return false;
+    }
+    std::memcpy(&entity_snapshot, vehicle, sizeof(entity_snapshot));
+
+    const auto* state_address =
+        static_cast<const std::uint8_t*>(vehicle) + VehicleExtrasOffset;
+    if (!isCommittedReadableRange(state_address, sizeof(output)))
+    {
+        return false;
+    }
+    std::memcpy(&output, state_address, sizeof(output));
+
+    for (std::size_t index = 0; index < VehicleUpgradeModelCount; ++index)
+    {
+        const std::int32_t model_id = output.upgrade_models[index];
+        if (model_id == VehicleUpgradeInvalidModelId)
+        {
+            continue;
+        }
+        if (model_id < 0
+            || model_id >= static_cast<std::int32_t>(
+                custom_vehicle::gta_sa::ModelInfoPointerTableCount))
+        {
+            return false;
+        }
+
+        for (std::size_t previous = 0; previous < index; ++previous)
+        {
+            if (output.upgrade_models[previous] == output.upgrade_models[index])
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool isVehicleUpgradeCompatibleWithModel(
+    std::int32_t upgrade_model_id,
+    const custom_vehicle::gta_sa::VehicleModelInfoLayout& target_model) noexcept
+{
+    void* upgrade_model_info_address = nullptr;
+    if (!readModelInfoPointer(upgrade_model_id, upgrade_model_info_address, false)
+        || upgrade_model_info_address == nullptr
+        || !isCommittedReadableRange(
+            upgrade_model_info_address,
+            sizeof(custom_vehicle::gta_sa::BaseModelInfoLayout)))
+    {
+        return false;
+    }
+
+    custom_vehicle::gta_sa::BaseModelInfoLayout upgrade_model_info {};
+    std::memcpy(&upgrade_model_info, upgrade_model_info_address, sizeof(upgrade_model_info));
+
+    const std::uint32_t flags = upgrade_model_info.flags;
+    const auto mod_id = static_cast<std::int32_t>((flags & VehicleModIdMask) >> 10u);
+    if (mod_id < 0 || mod_id >= 18)
+    {
+        return false;
+    }
+
+    if ((flags & VehicleUsesDummyFlag) != 0u && mod_id == VehicleWheelUpgradeModId)
+    {
+        const auto wheel_class = static_cast<std::int32_t>(target_model.wheel_upgrade_class);
+        if (wheel_class < 0 || wheel_class >= 4)
+        {
+            return false;
+        }
+
+        using GetNumWheelUpgradesFunction = std::int32_t (__cdecl*)(std::int32_t);
+        using GetWheelUpgradeFunction = std::int32_t (__cdecl*)(std::int32_t, std::int32_t);
+        const auto get_num_wheel_upgrades =
+            reinterpret_cast<GetNumWheelUpgradesFunction>(
+                VehicleModelInfoGetNumWheelUpgradesAddress);
+        const auto get_wheel_upgrade =
+            reinterpret_cast<GetWheelUpgradeFunction>(
+                VehicleModelInfoGetWheelUpgradeAddress);
+
+        const auto wheel_upgrade_count = get_num_wheel_upgrades(wheel_class);
+        if (wheel_upgrade_count < 0 || wheel_upgrade_count > 15)
+        {
+            return false;
+        }
+        for (std::int32_t index = 0; index < wheel_upgrade_count; ++index)
+        {
+            if (get_wheel_upgrade(wheel_class, index) == upgrade_model_id)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    for (const auto supported_upgrade : target_model.upgrades)
+    {
+        if (supported_upgrade == upgrade_model_id)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool validateVehicleSwapSnapshot(
+    void* vehicle,
+    const VehicleUpgradeStateLayout& snapshot,
+    const EntityProbeLayout& entity_snapshot,
+    const custom_vehicle::gta_sa::VehicleModelInfoLayout& target_model,
+    std::int32_t& output_remap_index,
+    std::size_t& output_upgrade_count) noexcept
+{
+    output_remap_index = -1;
+    output_upgrade_count = 0;
+
+    using GetRemapIndexFunction = std::int32_t (__thiscall*)(void*);
+    const auto get_remap_index =
+        reinterpret_cast<GetRemapIndexFunction>(VehicleGetRemapIndexAddress);
+    const auto remap_index = get_remap_index(vehicle);
+    if (remap_index < -1 || remap_index >= 4)
+    {
+        return false;
+    }
+
+    output_remap_index = remap_index;
+    if (remap_index >= 0)
+    {
+        const auto remap_txd_slot = target_model.remap_txd_slots[remap_index];
+        if (remap_txd_slot < 0
+            || remap_txd_slot >= TxdPoolSlotCount
+            || custom_vehicle_windows_native_is_txd_slot_vacant(remap_txd_slot) != 0)
+        {
+            return false;
+        }
+    }
+
+    for (const auto upgrade_model_id : snapshot.upgrade_models)
+    {
+        if (upgrade_model_id == VehicleUpgradeInvalidModelId)
+        {
+            continue;
+        }
+        ++output_upgrade_count;
+        if (!isVehicleUpgradeCompatibleWithModel(upgrade_model_id, target_model))
+        {
+            return false;
+        }
+    }
+
+    // GetUpgrade/AddVehicleUpgrade operate on the vehicle's RenderWare clump.
+    // A vehicle without an RW object may only be swapped while it has no active
+    // upgrades or remap state to reconstruct.
+    if (entity_snapshot.rw_object == 0u)
+    {
+        return output_upgrade_count == 0u && remap_index == -1;
+    }
+
+    return isCommittedReadableRange(
+        reinterpret_cast<const void*>(static_cast<std::uintptr_t>(entity_snapshot.rw_object)),
+        sizeof(std::uint32_t));
+}
+
+bool vehicleUpgradeStateMatches(
+    void* vehicle,
+    const VehicleUpgradeStateLayout& expected) noexcept
+{
+    VehicleUpgradeStateLayout actual {};
+    EntityProbeLayout entity {};
+    if (!readVehicleUpgradeState(vehicle, actual, entity))
+    {
+        return false;
+    }
+
+    if (actual.extras[0] != expected.extras[0]
+        || actual.extras[1] != expected.extras[1])
+    {
+        return false;
+    }
+
+    std::array<bool, VehicleUpgradeModelCount> matched {};
+    for (const auto expected_id : expected.upgrade_models)
+    {
+        if (expected_id == VehicleUpgradeInvalidModelId)
+        {
+            continue;
+        }
+
+        bool found = false;
+        for (std::size_t index = 0; index < VehicleUpgradeModelCount; ++index)
+        {
+            if (!matched[index] && actual.upgrade_models[index] == expected_id)
+            {
+                matched[index] = true;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            return false;
+        }
+    }
+
+    for (std::size_t index = 0; index < VehicleUpgradeModelCount; ++index)
+    {
+        if (actual.upgrade_models[index] != VehicleUpgradeInvalidModelId && !matched[index])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool restoreVehicleUpgradeState(
+    void* vehicle,
+    std::int32_t expected_model_id,
+    const VehicleUpgradeStateLayout& snapshot,
+    std::int32_t remap_index,
+    bool expected_rw_object) noexcept
+{
+    EntityProbeLayout entity {};
+    VehicleUpgradeStateLayout current {};
+    if (!readVehicleUpgradeState(vehicle, current, entity)
+        || static_cast<std::int32_t>(entity.model_index) != expected_model_id
+        || (expected_rw_object && entity.rw_object == 0u))
+    {
+        return false;
+    }
+
+    auto* state_address = static_cast<std::uint8_t*>(vehicle) + VehicleExtrasOffset;
+    if (!isCommittedWritableRange(state_address, sizeof(snapshot)))
+    {
+        return false;
+    }
+
+    // SetModelIndex selects the target model's default extras. Restore the two
+    // per-vehicle extras before reinstalling the saved upgrade list.
+    std::memcpy(state_address, snapshot.extras, sizeof(snapshot.extras));
+
+    using SetRemapFunction = void (__thiscall*)(void*, std::int32_t);
+    using GetRemapIndexFunction = std::int32_t (__thiscall*)(void*);
+    const auto set_remap = reinterpret_cast<SetRemapFunction>(VehicleSetRemapAddress);
+    const auto get_remap_index =
+        reinterpret_cast<GetRemapIndexFunction>(VehicleGetRemapIndexAddress);
+
+    set_remap(vehicle, remap_index);
+    if (get_remap_index(vehicle) != remap_index)
+    {
+        return false;
+    }
+
+    using AddVehicleUpgradeFunction = void (__thiscall*)(void*, std::int32_t);
+    const auto add_vehicle_upgrade =
+        reinterpret_cast<AddVehicleUpgradeFunction>(VehicleAddUpgradeAddress);
+
+    // AddVehicleUpgrade also installs linked upgrade models. Skip an ID that
+    // has already appeared through a linked-upgrade pair.
+    for (const auto upgrade_model_id : snapshot.upgrade_models)
+    {
+        if (upgrade_model_id == VehicleUpgradeInvalidModelId)
+        {
+            continue;
+        }
+
+        EntityProbeLayout current_entity {};
+        VehicleUpgradeStateLayout current_state {};
+        if (!readVehicleUpgradeState(vehicle, current_state, current_entity)
+            || current_entity.rw_object == 0u)
+        {
+            return false;
+        }
+
+        bool already_installed = false;
+        for (const auto installed_id : current_state.upgrade_models)
+        {
+            if (installed_id == upgrade_model_id)
+            {
+                already_installed = true;
+                break;
+            }
+        }
+        if (!already_installed)
+        {
+            add_vehicle_upgrade(vehicle, upgrade_model_id);
+        }
+    }
+
+    EntityProbeLayout after_restore_entity {};
+    VehicleUpgradeStateLayout after_restore {};
+    if (!readVehicleUpgradeState(vehicle, after_restore, after_restore_entity)
+        || static_cast<std::int32_t>(after_restore_entity.model_index) != expected_model_id
+        || (expected_rw_object && after_restore_entity.rw_object == 0u)
+        || !vehicleUpgradeStateMatches(vehicle, snapshot)
+        || get_remap_index(vehicle) != remap_index)
+    {
+        return false;
+    }
+    return true;
+}
+
+bool rollbackVehicleModelSwap(
+    void* vehicle,
+    std::int32_t base_model_id,
+    std::int32_t custom_native_model_slot,
+    std::uint32_t delete_rw_object_address,
+    std::uint32_t set_model_index_address,
+    const VehicleUpgradeStateLayout& snapshot,
+    std::int32_t remap_index,
+    bool expected_rw_object) noexcept
+{
+    EntityProbeLayout entity {};
+    if (!isCommittedReadableRange(vehicle, sizeof(entity)))
+    {
+        return false;
+    }
+    std::memcpy(&entity, vehicle, sizeof(entity));
+
+    using DeleteRwObjectFunction = void (__thiscall*)(void*);
+    using SetModelIndexFunction = void (__thiscall*)(void*, std::uint32_t);
+    const auto delete_rw_object =
+        reinterpret_cast<DeleteRwObjectFunction>(delete_rw_object_address);
+    const auto set_model_index =
+        reinterpret_cast<SetModelIndexFunction>(set_model_index_address);
+
+    if (static_cast<std::int32_t>(entity.model_index) == custom_native_model_slot
+        || entity.rw_object != 0u)
+    {
+        delete_rw_object(vehicle);
+    }
+
+    EntityProbeLayout after_delete {};
+    std::memcpy(&after_delete, vehicle, sizeof(after_delete));
+    if (after_delete.rw_object != 0u)
+    {
+        return false;
+    }
+
+    if (static_cast<std::int32_t>(after_delete.model_index) != base_model_id)
+    {
+        set_model_index(vehicle, static_cast<std::uint32_t>(base_model_id));
+    }
+
+    EntityProbeLayout after_model_restore {};
+    std::memcpy(&after_model_restore, vehicle, sizeof(after_model_restore));
+    if (static_cast<std::int32_t>(after_model_restore.model_index) != base_model_id)
+    {
+        return false;
+    }
+
+    return restoreVehicleUpgradeState(
+        vehicle,
+        base_model_id,
+        snapshot,
+        remap_index,
+        expected_rw_object);
+}
+} // namespace
+
+extern "C" std::int32_t custom_vehicle_windows_native_swap_vehicle_model(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t expected_base_model_id,
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept
+{
+    if (gta_vehicle_handle <= 0
+        || expected_base_model_id < 400
+        || expected_base_model_id > 611
+        || custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return -1;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    std::uint32_t entity_vtable = 0u;
+    std::uint32_t set_model_index_address = 0u;
+    std::uint32_t delete_rw_object_address = 0u;
+    std::int32_t vehicle_type = -1;
+    std::uint8_t dispatch_family = 0u;
+    const auto preflight = custom_vehicle_windows_native_preflight_vehicle_model_swap(
+        gta_vehicle_handle,
+        expected_base_model_id,
+        custom_model_id,
+        native_model_slot,
+        &entity_vtable,
+        &set_model_index_address,
+        &delete_rw_object_address,
+        &vehicle_type,
+        &dispatch_family);
+    if (preflight != 1)
+    {
+        return preflight == -1 || preflight == -2 ? preflight : 0;
+    }
+
+    using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
+    const auto get_vehicle = reinterpret_cast<GetVehicleFunction>(CpoolsGetVehicleAddress);
+    void* const vehicle = get_vehicle(gta_vehicle_handle);
+    if (!isCommittedWritableRange(vehicle, sizeof(EntityProbeLayout)))
+    {
+        return 0;
+    }
+
+    auto& ownership =
+        AllocatedVehicleModelInfoByThisBackend[customVehicleModelOwnershipIndex(custom_model_id)];
+    if (!ownership.owned
+        || ownership.custom_model_id != custom_model_id
+        || ownership.native_model_slot != native_model_slot
+        || ownership.base_model_id != expected_base_model_id
+        || !ownership.source_reference_held
+        || !ownership.clump_attached
+        || ownership.clone == nullptr
+        || !isCommittedReadableRange(ownership.clone, sizeof(*ownership.clone)))
+    {
+        return -3;
+    }
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout target_model {};
+    std::memcpy(&target_model, ownership.clone, sizeof(target_model));
+    if (target_model.clump_model_info.base.renderware_object == 0u
+        || target_model.vehicle_structure == nullptr
+        || !isCommittedReadableRange(
+            target_model.vehicle_structure,
+            sizeof(custom_vehicle::gta_sa::VehicleStructureLayout)))
+    {
+        return 0;
+    }
+
+    VehicleUpgradeStateLayout snapshot {};
+    EntityProbeLayout entity_snapshot {};
+    if (!readVehicleUpgradeState(vehicle, snapshot, entity_snapshot)
+        || (entity_snapshot.entity_info & EntityTypeMask) != EntityTypeVehicle
+        || static_cast<std::int32_t>(entity_snapshot.model_index) != expected_base_model_id)
+    {
+        return 0;
+    }
+
+    std::int32_t remap_index = -1;
+    std::size_t upgrade_count = 0u;
+    if (!validateVehicleSwapSnapshot(
+            vehicle,
+            snapshot,
+            entity_snapshot,
+            target_model,
+            remap_index,
+            upgrade_count))
+    {
+        // Unsupported/incompatible mods or remap state are rejected before
+        // DeleteRwObject changes the current vehicle.
+        return 0;
+    }
+
+    const bool had_rw_object = entity_snapshot.rw_object != 0u;
+    using DeleteRwObjectFunction = void (__thiscall*)(void*);
+    using SetModelIndexFunction = void (__thiscall*)(void*, std::uint32_t);
+    const auto delete_rw_object =
+        reinterpret_cast<DeleteRwObjectFunction>(delete_rw_object_address);
+    const auto set_model_index =
+        reinterpret_cast<SetModelIndexFunction>(set_model_index_address);
+
+    delete_rw_object(vehicle);
+
+    EntityProbeLayout after_delete {};
+    std::memcpy(&after_delete, vehicle, sizeof(after_delete));
+    if (static_cast<std::int32_t>(after_delete.model_index) != expected_base_model_id
+        || after_delete.rw_object != 0u)
+    {
+        // Nothing was swapped; do not release the custom model lease yet because
+        // native ownership is uncertain. The caller should keep the binding.
+        return -5;
+    }
+
+    set_model_index(vehicle, static_cast<std::uint32_t>(native_model_slot));
+
+    EntityProbeLayout after_set_model {};
+    std::memcpy(&after_set_model, vehicle, sizeof(after_set_model));
+    const bool model_attached =
+        static_cast<std::int32_t>(after_set_model.model_index) == native_model_slot
+        && (!had_rw_object || after_set_model.rw_object != 0u);
+    if (!model_attached
+        || !restoreVehicleUpgradeState(
+            vehicle,
+            native_model_slot,
+            snapshot,
+            remap_index,
+            had_rw_object))
+    {
+        return rollbackVehicleModelSwap(
+            vehicle,
+            expected_base_model_id,
+            native_model_slot,
+            delete_rw_object_address,
+            set_model_index_address,
+            snapshot,
+            remap_index,
+            had_rw_object)
+            ? -4
+            : -5;
+    }
+
+    return 1;
+}
 
 
 extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
