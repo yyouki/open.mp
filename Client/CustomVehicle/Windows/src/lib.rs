@@ -238,6 +238,105 @@ const _: [(); 76] = [(); std::mem::size_of::<CustomVehicleStreamInVehicleV1>()];
 const _: [(); 12] = [(); std::mem::offset_of!(CustomVehicleStreamInVehicleV1, position)];
 const _: [(); 68] = [(); std::mem::offset_of!(CustomVehicleStreamInVehicleV1, body_colour1)];
 
+/// Generation-bearing lease returned by the shared vehicle model controller.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct CustomVehicleVehicleModelBindingV1 {
+    vehicle_id: u16,
+    reserved: u16,
+    custom_model_id: i32,
+    native_model_slot: i32,
+    reserved2: u32,
+    generation: u64,
+}
+
+const _: [(); 24] = [(); std::mem::size_of::<CustomVehicleVehicleModelBindingV1>()];
+const _: [(); 0] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, vehicle_id)];
+const _: [(); 4] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, custom_model_id)];
+const _: [(); 8] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, native_model_slot)];
+const _: [(); 16] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, generation)];
+
+#[derive(Clone, Copy)]
+struct ActiveVehicleBinding {
+    gta_handle: i32,
+    binding: CustomVehicleVehicleModelBindingV1,
+}
+
+#[derive(Default)]
+struct VehicleBindingState {
+    active: Vec<ActiveVehicleBinding>,
+    pending_release_ids: VecDeque<u16>,
+}
+
+impl VehicleBindingState {
+    fn find(&self, vehicle_id: u16) -> Option<ActiveVehicleBinding> {
+        self.active
+            .iter()
+            .find(|entry| entry.binding.vehicle_id == vehicle_id)
+            .copied()
+    }
+
+    fn record(&mut self, gta_handle: i32, binding: CustomVehicleVehicleModelBindingV1) -> bool {
+        if binding.vehicle_id == 0
+            || binding.vehicle_id >= 2000
+            || binding.reserved != 0
+            || binding.reserved2 != 0
+            || binding.generation == 0
+            || gta_handle <= 0
+        {
+            return false;
+        }
+
+        if let Some(existing) = self.active.iter_mut().find(|entry| {
+            entry.binding.vehicle_id == binding.vehicle_id
+        }) {
+            if existing.gta_handle == gta_handle && existing.binding == binding {
+                return true;
+            }
+            return false;
+        }
+
+        self.active.push(ActiveVehicleBinding { gta_handle, binding });
+        true
+    }
+
+    fn queue_release(&mut self, vehicle_id: u16) {
+        if self.active.iter().any(|entry| entry.binding.vehicle_id == vehicle_id)
+            && !self.pending_release_ids.contains(&vehicle_id)
+        {
+            self.pending_release_ids.push_back(vehicle_id);
+        }
+    }
+
+    fn begin_release_all(&mut self) {
+        for entry in &self.active {
+            let vehicle_id = entry.binding.vehicle_id;
+            if !self.pending_release_ids.contains(&vehicle_id) {
+                self.pending_release_ids.push_back(vehicle_id);
+            }
+        }
+    }
+
+    fn take_pending_release(&mut self) -> Option<u16> {
+        self.pending_release_ids.pop_front()
+    }
+
+    fn requeue_release(&mut self, vehicle_id: u16) {
+        if !self.pending_release_ids.contains(&vehicle_id) {
+            self.pending_release_ids.push_back(vehicle_id);
+        }
+    }
+
+    fn finish_release(&mut self, vehicle_id: u16) {
+        self.active.retain(|entry| entry.binding.vehicle_id != vehicle_id);
+        self.pending_release_ids.retain(|candidate| *candidate != vehicle_id);
+    }
+
+    fn has_work(&self) -> bool {
+        !self.active.is_empty() || !self.pending_release_ids.is_empty()
+    }
+}
+
 unsafe extern "C" {
     fn custom_vehicle_adapter_create(
         callbacks: *const CustomVehicleCallbacksV1,
@@ -289,6 +388,12 @@ unsafe extern "C" {
     fn custom_vehicle_windows_native_read_vehicle_model_id(
         gta_vehicle_handle: i32,
         output_model_id: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_swap_vehicle_model(
+        gta_vehicle_handle: i32,
+        expected_base_model_id: i32,
+        custom_model_id: i32,
+        native_model_slot: i32,
     ) -> i32;
     fn custom_vehicle_windows_native_preflight_vehicle_model_swap(
         gta_vehicle_handle: i32,
@@ -369,6 +474,21 @@ unsafe extern "C" {
     fn custom_vehicle_native_vehicle_model_backend_is_active(
         backend: *const CustomVehicleNativeVehicleModelBackend,
         custom_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_bind_vehicle(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        custom_model_id: i32,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        binding: *const CustomVehicleVehicleModelBindingV1,
     ) -> i32;
 
     fn custom_vehicle_native_txd_slot_registry_create(
@@ -984,6 +1104,7 @@ struct BridgeContext {
     dff_load_queue: Mutex<DffLoadQueueState>,
     dff_load_queue_changed: Condvar,
     vehicle_lifecycle: Mutex<VehicleLifecycleState>,
+    vehicle_bindings: Mutex<VehicleBindingState>,
     session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
@@ -2866,6 +2987,7 @@ fn initialize() {
         dff_load_queue: Mutex::new(DffLoadQueueState::default()),
         dff_load_queue_changed: Condvar::new(),
         vehicle_lifecycle: Mutex::new(VehicleLifecycleState::default()),
+        vehicle_bindings: Mutex::new(VehicleBindingState::default()),
         session_completion: Mutex::new(()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
