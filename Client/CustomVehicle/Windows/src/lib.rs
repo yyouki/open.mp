@@ -2701,6 +2701,82 @@ unsafe extern "system" fn native_game_tick_callback(
         context.clear_pending_vehicle_probe();
         context.game_thread_tick_count.fetch_add(1, Ordering::Relaxed);
 
+        // Release at most one generation-bearing vehicle lease per tick. RPC
+        // 165 only schedules this work: the original handler must actually
+        // remove the entity before its custom model slot can be released.
+        let pending_release_id = context
+            .vehicle_bindings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take_pending_release();
+        if let Some(vehicle_id) = pending_release_id {
+            let binding_record = context
+                .vehicle_bindings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .find(vehicle_id);
+
+            if let Some(record) = binding_record {
+                let entity_state = callback_context
+                    .gta
+                    .entity_exists(&_game_context, GTA_POOL_VEHICLE_V1, record.gta_handle);
+
+                let still_uses_custom_model = match entity_state {
+                    Ok(false) => false,
+                    Ok(true) => {
+                        let mut current_model_id = -1;
+                        match unsafe {
+                            custom_vehicle_windows_native_read_vehicle_model_id(
+                                record.gta_handle,
+                                &mut current_model_id,
+                            )
+                        } {
+                            1 => current_model_id == record.binding.native_model_slot,
+                            // A live handle with an unreadable model ID is not
+                            // proof that the old native model is no longer used.
+                            _ => true,
+                        }
+                    }
+                    // Service errors are treated as still alive. Never drop a
+                    // binding merely because an SDK query failed.
+                    Err(_) => true,
+                };
+
+                if still_uses_custom_model {
+                    context
+                        .vehicle_bindings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .requeue_release(vehicle_id);
+                } else {
+                    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+                    let released = !backend.is_null()
+                        && unsafe {
+                            custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                                backend,
+                                &record.binding,
+                            )
+                        } == 1;
+
+                    let mut bindings = context
+                        .vehicle_bindings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if released {
+                        bindings.finish_release(vehicle_id);
+                    } else {
+                        bindings.requeue_release(vehicle_id);
+                    }
+                }
+            } else {
+                context
+                    .vehicle_bindings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .finish_release(vehicle_id);
+            }
+        }
+
         // TXD pool reads are deferred from arbitrary callers to this verified
         // game-thread callback. Only one slot request can be pending at a time.
         let requested_txd_slot = context
