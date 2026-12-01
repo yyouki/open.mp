@@ -1634,12 +1634,12 @@ extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memo
         // CVehicleModelInfo::DeleteRwObject delegates collision teardown only
         // when this clump ownership bit is set. The DFF plugin's SetColModel
         // sets bIsLod; we add the separate ownership bit for the private model.
+        // The collision plugin sets bDontWriteZBuffer when it installs
+        // the private model. Preserve that parser-owned bit; only transfer
+        // collision deletion ownership to CClumpModelInfo.
         loaded_model_base.flags = static_cast<std::uint16_t>(
             (loaded_model_base.flags
-                & ~(custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
-                    | custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag))
-            | (ownership.shared_collision_flags
-                & custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag)
+                & ~custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag)
             | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag
             | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag);
     }
