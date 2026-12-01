@@ -713,9 +713,16 @@ native `CTxdStore::LoadTxd` routine does not set the streaming state itself;
 the final `CTxdStore::RemoveRef` must reach `CStreaming::RemoveModel` so
 GTA can destroy the dictionary and balance parent references.
 
-This is an internal native primitive only. It is not yet connected to the Rust
-game-thread operation queue or the verified download cache, and it does not
-register vehicle model-info, parse DFFs, attach clumps, or replace vehicles.
+The Windows Rust adapter now connects this TXD loader to a bounded verified
+download queue. The worker retains immutable TXD bytes; the registered game-
+thread callback allocates the native slot, calls this loader, and records the
+model as TXD-ready only after native loading succeeds. The model lifecycle
+callback releases the temporary loader reference only after a clump has taken
+its own TXD reference. On teardown, the last clump reference triggers GTA's
+streaming removal path; a separate finalizer then removes the empty `TxdDef`
+pool entry after verifying null dictionary, zero references, no parent, and
+initialized streaming metadata.
+
 The loader reference may be released only after model/clump references exist.
 An abort is allowed only while the loader owns the sole reference and uses
 GTA's streaming teardown path rather than directly destroying the dictionary.
