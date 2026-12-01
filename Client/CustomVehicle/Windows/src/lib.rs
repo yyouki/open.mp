@@ -297,6 +297,7 @@ unsafe extern "C" {
         native_model_slot: i32,
         output_entity_vtable: *mut u32,
         output_set_model_index_address: *mut u32,
+        output_delete_rw_object_address: *mut u32,
         output_vehicle_type: *mut i32,
         output_dispatch_family: *mut u8,
     ) -> i32;
@@ -1005,6 +1006,7 @@ struct BridgeContext {
     pending_vehicle_swap_preflight_status_on_game_thread: AtomicI32,
     pending_vehicle_entity_vtable_on_game_thread: AtomicU32,
     pending_vehicle_set_model_index_address_on_game_thread: AtomicU32,
+    pending_vehicle_delete_rw_object_address_on_game_thread: AtomicU32,
     pending_vehicle_vehicle_type_on_game_thread: AtomicI32,
     pending_vehicle_dispatch_family_on_game_thread: AtomicU32,
     txd_pool_slot_probe_request: AtomicI32,
@@ -2402,6 +2404,8 @@ impl BridgeContext {
             .store(0, Ordering::Release);
         self.pending_vehicle_set_model_index_address_on_game_thread
             .store(0, Ordering::Release);
+        self.pending_vehicle_delete_rw_object_address_on_game_thread
+            .store(0, Ordering::Release);
         self.pending_vehicle_vehicle_type_on_game_thread
             .store(-1, Ordering::Release);
         self.pending_vehicle_dispatch_family_on_game_thread
@@ -2663,6 +2667,7 @@ unsafe extern "system" fn native_game_tick_callback(
 
         let mut entity_vtable = 0u32;
         let mut set_model_index_address = 0u32;
+        let mut delete_rw_object_address = 0u32;
         let mut vehicle_type = -1i32;
         let mut dispatch_family = 0u8;
         let preflight_status = if model_slot_found {
@@ -2674,6 +2679,7 @@ unsafe extern "system" fn native_game_tick_callback(
                     native_model_slot,
                     &mut entity_vtable,
                     &mut set_model_index_address,
+                    &mut delete_rw_object_address,
                     &mut vehicle_type,
                     &mut dispatch_family,
                 )
@@ -2700,6 +2706,9 @@ unsafe extern "system" fn native_game_tick_callback(
         context
             .pending_vehicle_set_model_index_address_on_game_thread
             .store(set_model_index_address, Ordering::Relaxed);
+        context
+            .pending_vehicle_delete_rw_object_address_on_game_thread
+            .store(delete_rw_object_address, Ordering::Relaxed);
         context
             .pending_vehicle_vehicle_type_on_game_thread
             .store(vehicle_type, Ordering::Relaxed);
@@ -2879,6 +2888,7 @@ fn initialize() {
         pending_vehicle_swap_preflight_status_on_game_thread: AtomicI32::new(0),
         pending_vehicle_entity_vtable_on_game_thread: AtomicU32::new(0),
         pending_vehicle_set_model_index_address_on_game_thread: AtomicU32::new(0),
+        pending_vehicle_delete_rw_object_address_on_game_thread: AtomicU32::new(0),
         pending_vehicle_vehicle_type_on_game_thread: AtomicI32::new(-1),
         pending_vehicle_dispatch_family_on_game_thread: AtomicU32::new(0),
         txd_pool_slot_probe_request: AtomicI32::new(-1),
@@ -4355,6 +4365,17 @@ pub extern "system" fn CustomVehicleWindows_PendingVehicleSetModelIndexAddressOn
         .context
         .as_ref()
         .map(|context| context.pending_vehicle_set_model_index_address_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the verified DeleteRwObject function address; this is diagnostic only.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleDeleteRwObjectAddressOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_delete_rw_object_address_on_game_thread.load(Ordering::Acquire))
         .unwrap_or(0)
 }
 
