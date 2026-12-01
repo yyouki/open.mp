@@ -2937,12 +2937,281 @@ unsafe extern "system" fn native_game_tick_callback(
             .pending_vehicle_dispatch_family_on_game_thread
             .store(u32::from(dispatch_family), Ordering::Relaxed);
 
-        // Publish the validity flag last. Readers that acquire it see one
-        // coherent read-only probe snapshot from this game-thread callback.
+        // Publish the pre-swap diagnostic snapshot before any native mutation.
         context
             .pending_vehicle_base_exists_on_game_thread
             .store(
                 is_expected_base_vehicle_model(native_model_id, request.base_model_id),
+                Ordering::Release,
+            );
+
+        if !model_slot_found {
+            context.clear_pending_vehicle_probe();
+            return;
+        }
+
+        let existing_binding = context
+            .vehicle_bindings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .find(request.vehicle_id);
+
+        let mut binding = CustomVehicleVehicleModelBindingV1::default();
+        let mut binding_is_new = false;
+        let mut binding_is_tracked = false;
+
+        if let Some(record) = existing_binding {
+            if record.gta_handle != handle
+                || record.binding.custom_model_id != request.custom_model_id
+                || record.binding.native_model_slot != native_model_slot
+            {
+                context
+                    .vehicle_bindings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .queue_release(request.vehicle_id);
+                context.clear_pending_vehicle_probe();
+                return;
+            }
+
+            binding = record.binding;
+            binding_is_tracked = true;
+
+            if native_model_id == native_model_slot {
+                let _ = context
+                    .vehicle_bindings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .record(handle, binding, true);
+                let mut removed = CustomVehicleStreamInVehicleV1::default();
+                let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut removed) };
+                context
+                    .pending_vehicle_count_on_game_thread
+                    .store(
+                        unsafe { custom_vehicle_pending_vehicle_queue_size(queue) },
+                        Ordering::Release,
+                    );
+                context.clear_pending_vehicle_probe();
+                return;
+            }
+
+            // A prior transaction returned an uncertain result. Do not run a
+            // second DeleteRwObject over an entity whose native state is unknown.
+            if !record.swap_verified {
+                let mut removed = CustomVehicleStreamInVehicleV1::default();
+                let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut removed) };
+                context
+                    .pending_vehicle_count_on_game_thread
+                    .store(
+                        unsafe { custom_vehicle_pending_vehicle_queue_size(queue) },
+                        Ordering::Release,
+                    );
+                context.clear_pending_vehicle_probe();
+                return;
+            }
+        } else {
+            if native_model_id == native_model_slot {
+                // The entity already carries the custom slot but the Rust-side
+                // map was lost (for example, during a plugin reload). Only adopt
+                // an existing controller binding; never invent a replacement
+                // generation while that vehicle may still own the slot.
+                let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+                let mut adopted = CustomVehicleVehicleModelBindingV1::default();
+                let found = !backend.is_null()
+                    && unsafe {
+                        custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+                            backend,
+                            request.vehicle_id,
+                            &mut adopted,
+                        )
+                    } == 1;
+                if found
+                    && adopted.custom_model_id == request.custom_model_id
+                    && adopted.native_model_slot == native_model_slot
+                    && context
+                        .vehicle_bindings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .record(handle, adopted, true)
+                {
+                    let mut removed = CustomVehicleStreamInVehicleV1::default();
+                    let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut removed) };
+                    context
+                        .pending_vehicle_count_on_game_thread
+                        .store(
+                            unsafe { custom_vehicle_pending_vehicle_queue_size(queue) },
+                            Ordering::Release,
+                        );
+                }
+                context.clear_pending_vehicle_probe();
+                return;
+            }
+
+            if native_model_id != request.base_model_id || preflight_status != 1 {
+                context.clear_pending_vehicle_probe();
+                return;
+            }
+
+            let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+            if backend.is_null() {
+                context.clear_pending_vehicle_probe();
+                return;
+            }
+
+            let bind_status = unsafe {
+                custom_vehicle_native_vehicle_model_backend_bind_vehicle(
+                    backend,
+                    request.vehicle_id,
+                    request.custom_model_id,
+                    &mut binding,
+                )
+            };
+            if bind_status == 1 {
+                binding_is_new = true;
+            } else if bind_status == 2 {
+                // An existing lease without a matching local handle record is
+                // not safe to transfer to a new entity. Wait for its old
+                // stream-out path to release the generation token.
+                context.clear_pending_vehicle_probe();
+                return;
+            } else {
+                context.clear_pending_vehicle_probe();
+                return;
+            }
+        }
+
+        if native_model_id != request.base_model_id || preflight_status != 1 {
+            if binding_is_new {
+                let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+                let released = !backend.is_null()
+                    && unsafe {
+                        custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                            backend,
+                            &binding,
+                        )
+                    } == 1;
+                if !released {
+                    let mut bindings = context
+                        .vehicle_bindings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let _ = bindings.record(handle, binding, false);
+                    bindings.queue_release(request.vehicle_id);
+                }
+            }
+            context.clear_pending_vehicle_probe();
+            return;
+        }
+
+        let swap_status = unsafe {
+            custom_vehicle_windows_native_swap_vehicle_model(
+                handle,
+                request.base_model_id,
+                request.custom_model_id,
+                native_model_slot,
+            )
+        };
+
+        match swap_status {
+            1 => {
+                let recorded = context
+                    .vehicle_bindings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .record(handle, binding, true);
+                if !recorded {
+                    // The native swap succeeded; retain its exact lease in the
+                    // controller even if the local record unexpectedly conflicts.
+                    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+                    let _ = unsafe {
+                        custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+                            backend,
+                            request.vehicle_id,
+                            &mut binding,
+                        )
+                    };
+                    let _ = context
+                        .vehicle_bindings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .record(handle, binding, true);
+                }
+
+                let mut removed = CustomVehicleStreamInVehicleV1::default();
+                let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut removed) };
+            }
+            -5 => {
+                // Rollback could not be proven. Keep the model lease until the
+                // exact GTA entity is removed; do not retry mutation on this tick.
+                let _ = context
+                    .vehicle_bindings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .record(handle, binding, false);
+                let mut removed = CustomVehicleStreamInVehicleV1::default();
+                let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut removed) };
+            }
+            -4 | -6 | -1 | -2 | -3 => {
+                // Native rollback was verified, or the transaction rejected
+                // the request before mutation. The base vehicle remains stock.
+                let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+                let released = !backend.is_null()
+                    && unsafe {
+                        custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                            backend,
+                            &binding,
+                        )
+                    } == 1;
+
+                if binding_is_tracked && !released {
+                    context
+                        .vehicle_bindings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .queue_release(request.vehicle_id);
+                } else if !released {
+                    let mut bindings = context
+                        .vehicle_bindings
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if bindings.record(handle, binding, false) {
+                        bindings.queue_release(request.vehicle_id);
+                    }
+                }
+
+                let mut removed = CustomVehicleStreamInVehicleV1::default();
+                let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut removed) };
+            }
+            _ => {
+                // Status zero means no mutation was performed (for example,
+                // temporary native readiness). Release a new token and leave
+                // the request queued so a later tick can retry safely.
+                if binding_is_new {
+                    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+                    let released = !backend.is_null()
+                        && unsafe {
+                            custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                                backend,
+                                &binding,
+                            )
+                        } == 1;
+                    if !released {
+                        let mut bindings = context
+                            .vehicle_bindings
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        if bindings.record(handle, binding, false) {
+                            bindings.queue_release(request.vehicle_id);
+                        }
+                    }
+                }
+            }
+        }
+
+        context
+            .pending_vehicle_count_on_game_thread
+            .store(
+                unsafe { custom_vehicle_pending_vehicle_queue_size(queue) },
                 Ordering::Release,
             );
     }));
