@@ -34,17 +34,73 @@ static_assert(
 static_assert(
     custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00872370u).set_model_index_address
     == 0x006F5530u);
+
+// Pin every recognized concrete GTA vehicle vtable to its inherited/overridden
+// SetModelIndex implementation. Unknown subclasses must remain rejected.
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871120u).family
+    == custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile); // CAutomobile
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x008717D8u).set_model_index_address
+    == 0x006A6590u); // CMonsterTruck -> CAutomobile
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871AE8u).set_model_index_address
+    == 0x006A6590u); // CQuadBike -> CAutomobile
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871680u).set_model_index_address
+    == 0x006A6590u); // CHeli -> CAutomobile
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871948u).set_model_index_address
+    == 0x006A6590u); // CPlane -> CAutomobile
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871C28u).set_model_index_address
+    == 0x006A6590u); // CTrailer -> CAutomobile
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871360u).set_model_index_address
+    == 0x006B8970u); // CBike
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871528u).set_model_index_address
+    == 0x006B8970u); // CBmx -> CBike
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x008721A0u).set_model_index_address
+    == 0x006F1140u); // CBoat
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00872370u).set_model_index_address
+    == 0x006F5530u); // CTrain
+
 static_assert(
     custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00863928u).family
     == custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Unknown);
 static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    0, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    1, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    2, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    3, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    4, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    7, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    8, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
     11, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
 static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    9, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Bike));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
     10, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Bike));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    5, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Boat));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    6, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Train));
 static_assert(!custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
     5, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Bike));
 static_assert(!custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
     4, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Boat));
+static_assert(!custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    0, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Unknown));
 
 namespace
 {
