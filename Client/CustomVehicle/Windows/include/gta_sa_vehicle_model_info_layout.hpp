@@ -146,9 +146,12 @@ inline constexpr std::uint32_t VehicleModelInfoVTableAddress = 0x0085C5C8;
 
 // SetModelIndex is the sixth pointer in CEntity's vtable: CPlaceable's
 // virtual destructor occupies slot 0, followed by Add, Add(rect), Remove,
-// SetIsStatic, then SetModelIndex. These entries are pinned to the GTA SA
-// 1.0 US reverse-engineered source and are used only for read-only preflight.
+// SetIsStatic, then SetModelIndex. DeleteRwObject is slot 8 after
+// SetModelIndexNoCreate and CreateRwObject. These entries are pinned to the
+// GTA SA 1.0 US reverse-engineered source and used only for read-only preflight.
 inline constexpr std::size_t VehicleEntitySetModelIndexVtableSlot = 5;
+inline constexpr std::size_t VehicleEntityDeleteRwObjectVtableSlot = 8;
+inline constexpr std::uint32_t VehicleEntityDeleteRwObjectAddress = 0x006D6410u;
 
 enum class VehicleEntityDispatchFamily : std::uint8_t
 {
@@ -179,6 +182,7 @@ struct VehicleEntityDispatchProfile
 {
     std::uint32_t vtable_address = 0;
     std::uint32_t set_model_index_address = 0;
+    std::uint32_t delete_rw_object_address = 0;
     VehicleEntityDispatchFamily family = VehicleEntityDispatchFamily::Unknown;
 };
 
@@ -187,16 +191,16 @@ struct VehicleEntityDispatchProfile
 // explicitly so an unknown subclass is never accepted by family resemblance.
 inline constexpr std::array<VehicleEntityDispatchProfile, 10>
     VehicleEntityDispatchProfiles {{
-        { 0x00871120u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CAutomobile
-        { 0x008717D8u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CMonsterTruck
-        { 0x00871AE8u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CQuadBike
-        { 0x00871680u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CHeli
-        { 0x00871948u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CPlane
-        { 0x00871C28u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CTrailer
-        { 0x00871360u, 0x006B8970u, VehicleEntityDispatchFamily::Bike },       // CBike
-        { 0x00871528u, 0x006B8970u, VehicleEntityDispatchFamily::Bike },       // CBmx
-        { 0x008721A0u, 0x006F1140u, VehicleEntityDispatchFamily::Boat },       // CBoat
-        { 0x00872370u, 0x006F5530u, VehicleEntityDispatchFamily::Train }       // CTrain
+        { 0x00871120u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CAutomobile
+        { 0x008717D8u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CMonsterTruck
+        { 0x00871AE8u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CQuadBike
+        { 0x00871680u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CHeli
+        { 0x00871948u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CPlane
+        { 0x00871C28u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CTrailer
+        { 0x00871360u, 0x006B8970u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Bike },       // CBike
+        { 0x00871528u, 0x006B8970u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Bike },       // CBmx
+        { 0x008721A0u, 0x006F1140u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Boat },       // CBoat
+        { 0x00872370u, 0x006F5530u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Train }       // CTrain
     }};
 
 constexpr VehicleEntityDispatchProfile vehicleEntityDispatchProfile(
