@@ -3171,7 +3171,7 @@ fn complete_asset_for_generation(
         return false;
     }
 
-    unsafe {
+    (unsafe {
         custom_vehicle_adapter_complete_asset(
             adapter,
             asset_type,
@@ -3179,7 +3179,7 @@ fn complete_asset_for_generation(
             bytes.as_ptr(),
             bytes.len(),
         )
-    } != 0
+    }) != 0
 }
 
 fn matching_txd_model_ids(
