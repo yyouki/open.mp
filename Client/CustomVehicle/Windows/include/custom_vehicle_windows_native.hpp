@@ -30,11 +30,12 @@ std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
  *
  * The function requires the vehicle still to use expected_base_model_id,
  * validates the exact GTA SA 1.0 US dynamic vehicle vtable and its slot-5
- * SetModelIndex function, verifies that the backend-owned custom model-info
- * clone has an attached clump/VehicleStructure, and checks that its vehicle
- * type matches the base model and the live entity's dispatch family.
+ * SetModelIndex and slot-8 DeleteRwObject function pointers, verifies that the
+ * backend-owned custom model-info clone has an attached clump/VehicleStructure,
+ * and checks that its vehicle type matches the base model and live dispatch
+ * family.
  *
- * This does not call SetModelIndex, delete the current RenderWare object, or
+ * This does not call either method, delete the current RenderWare object, or
  * create a vehicle binding. It returns only copied profile/type data, never a
  * native pointer. Call only on the verified GTA SA 1.0 US Windows x86 game
  * thread after the SDK confirms that gta_vehicle_handle still exists.
@@ -52,6 +53,7 @@ std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_swap(
     std::int32_t native_model_slot,
     std::uint32_t* output_entity_vtable,
     std::uint32_t* output_set_model_index_address,
+    std::uint32_t* output_delete_rw_object_address,
     std::int32_t* output_vehicle_type,
     std::uint8_t* output_dispatch_family) noexcept;
 
