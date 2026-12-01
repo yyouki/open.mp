@@ -4590,7 +4590,7 @@ mod tests {
         store_verified_cache, CustomVehicleModelRequestV1, CustomVehicleStreamInVehicleV1,
         DownloadJob, SampClientSdkClientVersion,
     };
-    use std::{fs, sync::Arc};
+    use std::{collections::VecDeque, fs, sync::Arc};
 
     #[test]
     fn only_server_to_client_vehicle_rpcs_are_classified() {
@@ -4741,7 +4741,7 @@ mod tests {
             connection_generation: 44,
             bytes: Arc::new(vec![1, 2, 3, 4]),
             model_ids: VecDeque::from([30_612, 30_613]),
-            loaded_model_ids: vec![30_613],
+            loaded_model_ids: vec![30_612, 30_613],
         });
 
         queue.clear_waiting_for_lifecycle();
