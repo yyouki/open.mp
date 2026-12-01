@@ -3107,9 +3107,17 @@ unsafe extern "C" fn begin_download_callback(
         }
 
         let context = unsafe { &*user_data.cast::<BridgeContext>() };
+        // Snapshot the session generation while serialized with disconnect
+        // cleanup. A callback already in flight during reset is stamped with the
+        // old generation and its worker result will be rejected.
+        let _completion_guard = context
+            .session_completion
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if context.stopping.load(Ordering::Acquire) {
             return 0;
         }
+        let connection_generation = context.connection_generation.load(Ordering::Acquire);
 
         let url_bytes = unsafe { slice::from_raw_parts(url, url_size) };
         let Ok(url) = std::str::from_utf8(url_bytes) else {
@@ -3122,7 +3130,7 @@ unsafe extern "C" fn begin_download_callback(
                 asset_type,
                 checksum,
                 expected_size,
-                connection_generation: context.connection_generation.load(Ordering::Acquire),
+                connection_generation,
                 url: url.to_owned(),
             }))
             .is_ok()
