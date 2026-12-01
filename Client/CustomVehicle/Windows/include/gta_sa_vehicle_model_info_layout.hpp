@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -142,6 +143,102 @@ inline constexpr std::size_t VehicleStructurePoolInitialCapacity = 50;
 // Profile guard copied from the pinned GTA SA 1.0 US reverse-engineered vtable.
 // This is evidence only; it is not a callable function address.
 inline constexpr std::uint32_t VehicleModelInfoVTableAddress = 0x0085C5C8;
+
+// SetModelIndex is the sixth pointer in CEntity's vtable: CPlaceable's
+// virtual destructor occupies slot 0, followed by Add, Add(rect), Remove,
+// SetIsStatic, then SetModelIndex. These entries are pinned to the GTA SA
+// 1.0 US reverse-engineered source and are used only for read-only preflight.
+inline constexpr std::size_t VehicleEntitySetModelIndexVtableSlot = 5;
+
+enum class VehicleEntityDispatchFamily : std::uint8_t
+{
+    Unknown = 0,
+    Automobile = 1,
+    Bike = 2,
+    Boat = 3,
+    Train = 4
+};
+
+enum class VehicleModelType : std::int32_t
+{
+    Automobile = 0,
+    MonsterTruck = 1,
+    Quad = 2,
+    Heli = 3,
+    Plane = 4,
+    Boat = 5,
+    Train = 6,
+    FakeHeli = 7,
+    FakePlane = 8,
+    Bike = 9,
+    Bmx = 10,
+    Trailer = 11
+};
+
+struct VehicleEntityDispatchProfile
+{
+    std::uint32_t vtable_address = 0;
+    std::uint32_t set_model_index_address = 0;
+    VehicleEntityDispatchFamily family = VehicleEntityDispatchFamily::Unknown;
+};
+
+// CAutomobile-derived classes share CAutomobile::SetModelIndex, while
+// CBmx inherits CBike::SetModelIndex. Each concrete vtable is still listed
+// explicitly so an unknown subclass is never accepted by family resemblance.
+inline constexpr std::array<VehicleEntityDispatchProfile, 10>
+    VehicleEntityDispatchProfiles {{
+        { 0x00871120u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CAutomobile
+        { 0x008717D8u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CMonsterTruck
+        { 0x00871AE8u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CQuadBike
+        { 0x00871680u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CHeli
+        { 0x00871948u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CPlane
+        { 0x00871C28u, 0x006A6590u, VehicleEntityDispatchFamily::Automobile }, // CTrailer
+        { 0x00871360u, 0x006B8970u, VehicleEntityDispatchFamily::Bike },       // CBike
+        { 0x00871528u, 0x006B8970u, VehicleEntityDispatchFamily::Bike },       // CBmx
+        { 0x008721A0u, 0x006F1140u, VehicleEntityDispatchFamily::Boat },       // CBoat
+        { 0x00872370u, 0x006F5530u, VehicleEntityDispatchFamily::Train }       // CTrain
+    }};
+
+constexpr VehicleEntityDispatchProfile vehicleEntityDispatchProfile(
+    std::uint32_t vtable_address) noexcept
+{
+    for (const auto& profile : VehicleEntityDispatchProfiles)
+    {
+        if (profile.vtable_address == vtable_address)
+        {
+            return profile;
+        }
+    }
+    return {};
+}
+
+constexpr bool isVehicleTypeCompatibleWithDispatchFamily(
+    std::int32_t vehicle_type,
+    VehicleEntityDispatchFamily family) noexcept
+{
+    switch (family)
+    {
+        case VehicleEntityDispatchFamily::Automobile:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Automobile)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::MonsterTruck)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Quad)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Heli)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Plane)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::FakeHeli)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::FakePlane)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Trailer);
+        case VehicleEntityDispatchFamily::Bike:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Bike)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Bmx);
+        case VehicleEntityDispatchFamily::Boat:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Boat);
+        case VehicleEntityDispatchFamily::Train:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Train);
+        case VehicleEntityDispatchFamily::Unknown:
+        default:
+            return false;
+    }
+}
 
 struct VehicleUpgradePositionLayout
 {
