@@ -2001,16 +2001,14 @@ fn process_pending_txd_load(context: &BridgeContext) {
         }
 
         let adapter = context.adapter();
-        let completed = !adapter.is_null()
-            && unsafe {
-                custom_vehicle_adapter_complete_asset(
-                    adapter,
-                    ASSET_TYPE_TXD,
-                    request.checksum,
-                    request.bytes.as_ptr(),
-                    request.bytes.len(),
-                )
-            } != 0;
+        let completed = complete_asset_for_generation(
+            context,
+            request.connection_generation,
+            adapter,
+            ASSET_TYPE_TXD,
+            request.checksum,
+            request.bytes.as_slice(),
+        );
 
         let mut queue = context
             .txd_load_queue
@@ -2121,16 +2119,14 @@ fn process_pending_txd_load(context: &BridgeContext) {
             }
 
             let adapter = context.adapter();
-            let completed = !adapter.is_null()
-                && unsafe {
-                    custom_vehicle_adapter_complete_asset(
-                        adapter,
-                        ASSET_TYPE_TXD,
-                        request.checksum,
-                        request.bytes.as_ptr(),
-                        request.bytes.len(),
-                    )
-                } != 0;
+            let completed = complete_asset_for_generation(
+                context,
+                request.connection_generation,
+                adapter,
+                ASSET_TYPE_TXD,
+                request.checksum,
+                request.bytes.as_slice(),
+            );
 
             if completed {
                 // Publish ownership while holding the queue lock. Session reset
@@ -3247,16 +3243,14 @@ fn enqueue_verified_txd_load(
         if pending_models.is_empty() {
             drop(queue);
             let adapter = context.adapter();
-            return !adapter.is_null()
-                && unsafe {
-                    custom_vehicle_adapter_complete_asset(
-                        adapter,
-                        ASSET_TYPE_TXD,
-                        job.checksum,
-                        retained_bytes.as_ptr(),
-                        retained_bytes.len(),
-                    )
-                } != 0;
+            return complete_asset_for_generation(
+                context,
+                request_generation,
+                adapter,
+                ASSET_TYPE_TXD,
+                job.checksum,
+                retained_bytes.as_slice(),
+            );
         }
 
         if queue.contains_checksum(job.checksum, request_generation) {
@@ -3564,15 +3558,14 @@ fn download_worker(
                                         Arc::clone(&retained_bytes),
                                         model_ids,
                                     ) {
-                                        let acknowledged = unsafe {
-                                            custom_vehicle_adapter_complete_asset(
-                                                adapter,
-                                                ASSET_TYPE_DFF,
-                                                job.checksum,
-                                                retained_bytes.as_ptr(),
-                                                retained_bytes.len(),
-                                            )
-                                        } != 0;
+                                        let acknowledged = complete_asset_for_generation(
+                                            &context,
+                                            job.connection_generation,
+                                            adapter,
+                                            ASSET_TYPE_DFF,
+                                            job.checksum,
+                                            retained_bytes.as_slice(),
+                                        );
                                         if acknowledged {
                                             completed = true;
                                             break;
