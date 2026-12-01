@@ -73,11 +73,7 @@ const MAX_PENDING_TXD_LOAD_BYTES: usize = MAX_ASSET_BYTES;
 const ASSET_TYPE_DFF: u8 = 1;
 const ASSET_TYPE_TXD: u8 = 2;
 
-const NATIVE_MODEL_STAGE_RESERVED: u8 = 0;
 const NATIVE_MODEL_STAGE_MODEL_INFO_CREATED: u8 = 1;
-const NATIVE_MODEL_STAGE_ASSETS_REQUESTED: u8 = 2;
-const NATIVE_MODEL_STAGE_ASSETS_LOADED: u8 = 3;
-const NATIVE_MODEL_STAGE_CLUMP_ATTACHED: u8 = 4;
 
 const NATIVE_ASSET_LOAD_FAILED: i32 = 0;
 const NATIVE_ASSET_LOAD_PENDING: i32 = 1;
@@ -332,7 +328,6 @@ unsafe extern "C" {
     ) -> i32;
     fn custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id: i32) -> i32;
     fn custom_vehicle_windows_native_finalize_released_txd_slot(custom_model_id: i32) -> i32;
-    fn custom_vehicle_windows_native_release_txd_loader_reference(custom_model_id: i32) -> i32;
     fn custom_vehicle_native_vehicle_model_backend_create(
         first_slot: i32,
         last_slot: i32,
@@ -351,11 +346,6 @@ unsafe extern "C" {
         native_model_slot: *mut i32,
     ) -> i32;
     fn custom_vehicle_native_vehicle_model_backend_retire(
-        backend: *mut CustomVehicleNativeVehicleModelBackend,
-        custom_model_id: i32,
-        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
-    ) -> i32;
-    fn custom_vehicle_native_vehicle_model_backend_retry_cleanup(
         backend: *mut CustomVehicleNativeVehicleModelBackend,
         custom_model_id: i32,
         callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
@@ -723,36 +713,6 @@ impl TxdLoadQueueState {
         }
     }
 
-    fn schedule_loaded_model_cleanup(&mut self) {
-        let loaded = std::mem::take(&mut self.loaded_models);
-        for model_id in loaded {
-            self.queue_cleanup(model_id, false);
-        }
-    }
-
-    fn clear_waiting(&mut self) {
-        let waiting_bytes = self
-            .requests
-            .iter()
-            .map(|request| request.bytes.len())
-            .sum::<usize>();
-        let partially_loaded_models = self
-            .requests
-            .iter()
-            .flat_map(|request| request.loaded_model_ids.iter().copied())
-            .collect::<Vec<_>>();
-
-        self.requests.clear();
-        self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
-
-        // A requeued request may already own native TXDs for earlier model IDs
-        // even though the shared transfer has not reached its final ACK yet.
-        // Preserve those IDs for game-thread teardown before dropping the request.
-        for model_id in partially_loaded_models {
-            self.queue_cleanup(model_id, false);
-        }
-        self.schedule_loaded_model_cleanup();
-    }
 }
 
 struct PendingDffAsset {
@@ -772,6 +732,7 @@ struct DffLoadQueueState {
 }
 
 impl DffLoadQueueState {
+    #[cfg(test)]
     fn contains_asset_for_model(
         &self,
         model: &CustomVehicleModelRequestV1,
@@ -5175,6 +5136,7 @@ mod tests {
             asset_type: 1,
             checksum: crc32(bytes),
             expected_size: bytes.len() as u32,
+            connection_generation: 0,
             url: "https://example.test/model.dff".to_owned(),
         };
 
