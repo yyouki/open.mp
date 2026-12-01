@@ -567,25 +567,27 @@ before `SetModelIndex`. Therefore the virtual `SetModelIndex` entry is slot
 5 (byte offset `0x14`) for the pinned executable.
 
 The read-only native preflight now checks the live object's exact vtable,
-reads slot 5, and compares the function pointer against a small explicit
-whitelist from the GTA SA 1.0 US reverse-engineered source. It also verifies
-that the handle still resolves to the queued base model, that the custom
-model-info clone belongs to this backend and has an attached clump plus
-`CVehicleStructure`, and that the custom/base `vehicle_type` matches the
-live dispatch family.
+reads slot 5 (`SetModelIndex`) and slot 8 (`DeleteRwObject`), and compares
+both function pointers against an explicit whitelist from the GTA SA 1.0 US
+reverse-engineered source. All accepted vehicle subclasses inherit
+`CVehicle::DeleteRwObject` at `0x6D6410`; unknown or replaced entries are
+rejected. It also verifies that the handle still resolves to the queued base
+model, that the custom model-info clone belongs to this backend and has an
+attached clump plus `CVehicleStructure`, and that custom/base
+`vehicle_type` matches the live dispatch family.
 
-| Concrete class | Vtable | Vtable slot 5: `SetModelIndex` |
-| --- | ---: | ---: |
-| `CAutomobile` | `0x871120` | `0x6A6590` |
-| `CMonsterTruck` | `0x8717D8` | `0x6A6590` |
-| `CQuadBike` | `0x871AE8` | `0x6A6590` |
-| `CHeli` | `0x871680` | `0x6A6590` |
-| `CPlane` | `0x871948` | `0x6A6590` |
-| `CTrailer` | `0x871C28` | `0x6A6590` |
-| `CBike` | `0x871360` | `0x6B8970` |
-| `CBmx` | `0x871528` | `0x6B8970` |
-| `CBoat` | `0x8721A0` | `0x6F1140` |
-| `CTrain` | `0x872370` | `0x6F5530` |
+| Concrete class | Vtable | Slot 5: `SetModelIndex` | Slot 8: `DeleteRwObject` |
+| --- | ---: | ---: | ---: |
+| `CAutomobile` | `0x871120` | `0x6A6590` | `0x6D6410` |
+| `CMonsterTruck` | `0x8717D8` | `0x6A6590` | `0x6D6410` |
+| `CQuadBike` | `0x871AE8` | `0x6A6590` | `0x6D6410` |
+| `CHeli` | `0x871680` | `0x6A6590` | `0x6D6410` |
+| `CPlane` | `0x871948` | `0x6A6590` | `0x6D6410` |
+| `CTrailer` | `0x871C28` | `0x6A6590` | `0x6D6410` |
+| `CBike` | `0x871360` | `0x6B8970` | `0x6D6410` |
+| `CBmx` | `0x871528` | `0x6B8970` | `0x6D6410` |
+| `CBoat` | `0x8721A0` | `0x6F1140` | `0x6D6410` |
+| `CTrain` | `0x872370` | `0x6F5530` | `0x6D6410` |
 
 The preflight deliberately excludes unknown vtables and the generic `CVehicle`
 base. The six automobile-family entries are `CAutomobile` plus
@@ -604,7 +606,8 @@ type. Compile-time assertions pin all ten vtable profiles and all twelve
 supported model-type/family mappings.
 
 `custom_vehicle_windows_native_preflight_vehicle_model_swap` is diagnostic
-only. It returns copied integers (entity vtable, setter address, vehicle type,
+only. It returns copied integers (entity vtable, setter address, deleter
+address, vehicle type,
 dispatch family) and never returns a GTA pointer, calls the setter, deletes an
 RW object, or changes a vehicle. The Rust game-thread probe exposes the latest
 preflight status and fields through the `CustomVehicleWindows_PendingVehicle*`
@@ -616,6 +619,9 @@ implemented. The source confirms:
 
 - `CEntity::SetModelIndex` calls `SetModelIndexNoCreate` and then
   `CreateRwObject`; it does not remove the current RW object first.
+- `CVehicle::DeleteRwObject` (`0x6D6410`) removes the remap TXD and upgrades,
+  then delegates to `CEntity::DeleteRwObject`. All currently accepted
+  concrete subclasses inherit this vehicle teardown entry at vtable slot 8.
 - `CVehicle::SetModelIndex` performs vehicle setup (plate texture, extras,
   passenger capacity, RC flags, and weapon state).
 - `CAutomobile::SetModelIndex`, `CBike::SetModelIndex`, `CBoat::SetModelIndex`,
