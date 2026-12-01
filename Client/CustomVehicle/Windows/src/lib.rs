@@ -859,19 +859,70 @@ impl DffLoadQueueState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct VehicleManifestFingerprint {
+    model_type: u8,
+    virtual_world: i32,
+    base_id: i32,
+    dff_checksum: u32,
+    txd_checksum: u32,
+    dff_size: u32,
+    txd_size: u32,
+    time_on: u8,
+    time_off: u8,
+}
+
+impl VehicleManifestFingerprint {
+    fn from_request(model: &CustomVehicleModelRequestV1) -> Self {
+        Self {
+            model_type: model.model_type,
+            virtual_world: model.virtual_world,
+            base_id: model.base_id,
+            dff_checksum: model.dff_checksum,
+            txd_checksum: model.txd_checksum,
+            dff_size: model.dff_size,
+            txd_size: model.txd_size,
+            time_on: model.time_on,
+            time_off: model.time_off,
+        }
+    }
+}
+
 #[derive(Default)]
 struct VehicleLifecycleState {
-    known_model_ids: Vec<i32>,
+    known_model_generations: Vec<(i32, VehicleManifestFingerprint)>,
     retiring_model_ids: VecDeque<i32>,
     failed_model_ids: Vec<i32>,
 }
 
 impl VehicleLifecycleState {
-    fn register_model(&mut self, model_id: i32) {
-        if !self.known_model_ids.contains(&model_id) {
-            self.known_model_ids.push(model_id);
-            self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+    // Returns true only when this exact manifest generation may be activated.
+    // A changed manifest with the same custom ID must first retire the previous
+    // generation, even when the C++ controller has not allocated a model-info
+    // entry yet (and therefore cannot detect ModelReplacementRequired itself).
+    fn register_model(&mut self, model: &CustomVehicleModelRequestV1) -> bool {
+        let model_id = model.new_id;
+        if self.retiring_model_ids.contains(&model_id) {
+            return false;
         }
+
+        let fingerprint = VehicleManifestFingerprint::from_request(model);
+        if let Some((_, current)) = self
+            .known_model_generations
+            .iter()
+            .find(|(known_id, _)| *known_id == model_id)
+        {
+            if *current == fingerprint {
+                return true;
+            }
+
+            self.requeue_retiring(model_id);
+            return false;
+        }
+
+        self.known_model_generations.push((model_id, fingerprint));
+        self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+        true
     }
 
     fn is_failed(&self, model_id: i32) -> bool {
@@ -886,7 +937,7 @@ impl VehicleLifecycleState {
 
     fn begin_retirement(&mut self) {
         self.failed_model_ids.clear();
-        for model_id in std::mem::take(&mut self.known_model_ids) {
+        for (model_id, _) in std::mem::take(&mut self.known_model_generations) {
             if !self.retiring_model_ids.contains(&model_id) {
                 self.retiring_model_ids.push_back(model_id);
             }
@@ -905,7 +956,8 @@ impl VehicleLifecycleState {
 
     fn finish_retiring(&mut self, model_id: i32) {
         self.retiring_model_ids.retain(|candidate| *candidate != model_id);
-        self.known_model_ids.retain(|candidate| *candidate != model_id);
+        self.known_model_generations
+            .retain(|(candidate, _)| *candidate != model_id);
         self.failed_model_ids.retain(|candidate| *candidate != model_id);
     }
 
@@ -1417,12 +1469,14 @@ fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
     for index in 0..model_count {
         let mut model = CustomVehicleModelRequestV1::default();
         if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } == 1 {
-            context
+            let may_activate = context
                 .vehicle_lifecycle
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .register_model(model.new_id);
-            model_requests.push(model);
+                .register_model(&model);
+            if may_activate {
+                model_requests.push(model);
+            }
         }
     }
 
