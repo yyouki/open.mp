@@ -42,6 +42,11 @@ inline constexpr std::uintptr_t RpClumpStreamReadAddress = 0x0074B420u;
 inline constexpr std::uintptr_t RpClumpDestroyAddress = 0x0074A310u;
 inline constexpr std::uintptr_t VehicleModelInfoSetClumpAddress = 0x004C95C0u;
 inline constexpr std::uintptr_t VehicleModelInfoDeleteRwObjectAddress = 0x004C9890u;
+inline constexpr std::uintptr_t VehicleGetRemapIndexAddress = 0x006D0B70u;
+inline constexpr std::uintptr_t VehicleSetRemapAddress = 0x006D0C00u;
+inline constexpr std::uintptr_t VehicleAddUpgradeAddress = 0x006E3290u;
+inline constexpr std::uintptr_t VehicleModelInfoGetNumWheelUpgradesAddress = 0x004C8740u;
+inline constexpr std::uintptr_t VehicleModelInfoGetWheelUpgradeAddress = 0x004C8750u;
 inline constexpr std::uintptr_t AutomobileSetModelIndexAddress = 0x006A6590u;
 inline constexpr std::uintptr_t BikeSetModelIndexAddress = 0x006B8970u;
 inline constexpr std::uintptr_t BoatSetModelIndexAddress = 0x006F1140u;
@@ -51,10 +56,13 @@ inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
 inline constexpr std::uint8_t EntityTypeMask = 0x07u;
 inline constexpr std::uint8_t EntityTypeVehicle = 0x02u;
+inline constexpr std::size_t EntityRwObjectOffset = 0x18u;
 
 struct EntityProbeLayout
 {
-    std::uint8_t reserved_before_model_index[EntityModelIndexOffset];
+    std::uint8_t reserved_before_rw_object[EntityRwObjectOffset];
+    std::uint32_t rw_object;
+    std::uint8_t reserved_before_model_index[EntityModelIndexOffset - EntityRwObjectOffset - sizeof(std::uint32_t)];
     std::uint16_t model_index;
     std::uint8_t reserved_before_entity_info[EntityInfoOffset - EntityModelIndexOffset - sizeof(std::uint16_t)];
     std::uint8_t entity_info;
@@ -113,6 +121,34 @@ struct StreamingInfoProbeLayout
     std::uint8_t load_state;
     std::uint8_t reserved[3];
 };
+
+inline constexpr std::size_t PhysicalLayoutSize = 0x138u;
+inline constexpr std::size_t VehicleAudioLayoutSize = 0x24Cu;
+inline constexpr std::size_t VehicleHandlingPointerBytes = 2u * sizeof(void*);
+inline constexpr std::size_t VehicleHandlingFlagsSize = 0x04u;
+inline constexpr std::size_t VehicleAutoPilotLayoutSize = 0x98u;
+inline constexpr std::size_t VehicleFlagsUnionSize = 0x08u;
+inline constexpr std::size_t VehicleCreationTimeSize = 0x04u;
+inline constexpr std::size_t VehicleColourBytes = 4u;
+inline constexpr std::size_t VehicleExtrasOffset =
+    PhysicalLayoutSize + VehicleAudioLayoutSize + VehicleHandlingPointerBytes
+    + VehicleHandlingFlagsSize + VehicleAutoPilotLayoutSize + VehicleFlagsUnionSize
+    + VehicleCreationTimeSize + VehicleColourBytes;
+inline constexpr std::size_t VehicleUpgradeModelsOffset = VehicleExtrasOffset + 2u;
+inline constexpr std::size_t VehicleUpgradeModelCount = 15u;
+inline constexpr std::size_t VehicleUpgradeModelBytes =
+    VehicleUpgradeModelCount * sizeof(std::int16_t);
+
+struct VehicleUpgradeStateLayout
+{
+    std::uint8_t extras[2];
+    std::int16_t upgrade_models[VehicleUpgradeModelCount];
+};
+
+inline constexpr std::int32_t VehicleUpgradeInvalidModelId = -1;
+inline constexpr std::int32_t VehicleWheelUpgradeModId = 2;
+inline constexpr std::uint32_t VehicleUsesDummyFlag = 1u << 8;
+inline constexpr std::uint32_t VehicleModIdMask = 0x1Fu << 10;
 
 inline constexpr std::uintptr_t TxdPoolPointerAddress = 0x00C8800Cu;
 inline constexpr std::uintptr_t StreamingInfoTableAddress = 0x008E4CC0u;
@@ -194,9 +230,14 @@ static_assert(offsetof(VehiclePoolLayout, owns_allocations) == 0x10u);
 static_assert(offsetof(VehiclePoolLayout, deal_with_no_memory) == 0x11u);
 static_assert(sizeof(VehiclePoolLayout) == 0x14u);
 
+static_assert(offsetof(EntityProbeLayout, rw_object) == EntityRwObjectOffset);
 static_assert(offsetof(EntityProbeLayout, model_index) == EntityModelIndexOffset);
 static_assert(offsetof(EntityProbeLayout, entity_info) == EntityInfoOffset);
 static_assert(sizeof(EntityProbeLayout) == 0x38u);
+static_assert(VehicleExtrasOffset == 0x438u);
+static_assert(VehicleUpgradeModelsOffset == 0x43Au);
+static_assert(sizeof(VehicleUpgradeStateLayout) == 0x20u);
+static_assert(VehicleUpgradeModelBytes == 0x1Eu);
 static_assert(sizeof(void*) == 4u, "GTA SA 1.0 US requires a 32-bit process");
 
 bool isReadableProtection(DWORD protection) noexcept
@@ -505,6 +546,31 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
             *nt_headers, first_section, section_count, BoatSetModelIndexAddress)
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, TrainSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers,
+            first_section,
+            section_count,
+            VehicleGetRemapIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers,
+            first_section,
+            section_count,
+            VehicleSetRemapAddress)
+        && isExecutableImageFunction(
+            *nt_headers,
+            first_section,
+            section_count,
+            VehicleAddUpgradeAddress)
+        && isExecutableImageFunction(
+            *nt_headers,
+            first_section,
+            section_count,
+            VehicleModelInfoGetNumWheelUpgradesAddress)
+        && isExecutableImageFunction(
+            *nt_headers,
+            first_section,
+            section_count,
+            VehicleModelInfoGetWheelUpgradeAddress)
         && isExecutableImageFunction(
             *nt_headers,
             first_section,
