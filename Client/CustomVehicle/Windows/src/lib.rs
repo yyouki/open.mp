@@ -2551,17 +2551,24 @@ unsafe extern "system" fn native_game_tick_callback(
                 .store(probe_result, Ordering::Release);
         }
 
-        // Manual TXD allocation/release has priority. Otherwise parse at most
-        // one verified TXD model on this verified game-thread callback.
-        if !process_pending_txd_slot_operation(&context)
-            && !process_pending_txd_cleanup(&context)
-        {
-            process_pending_txd_load(&context);
-        }
+        // Detect a changed manifest generation before processing a new TXD
+        // buffer for the same custom ID. Retire the previous native model/TXD
+        // first; only a later tick may consume the replacement TXD request.
+        if prepare_vehicle_manifest_generations(&context) {
+            process_pending_vehicle_model_lifecycle(&context);
+        } else {
+            // Manual TXD allocation/release has priority. Otherwise parse at
+            // most one verified TXD model on this game-thread callback.
+            if !process_pending_txd_slot_operation(&context)
+                && !process_pending_txd_cleanup(&context)
+            {
+                process_pending_txd_load(&context);
+            }
 
-        // The native vehicle lifecycle owns model-info, DFF/clump, and TXD
-        // teardown. It runs only from this verified game-thread callback.
-        process_pending_vehicle_model_lifecycle(&context);
+            // Model-info/DFF activation runs after TXD processing so its asset
+            // callback can observe a completed native TXD load in this tick.
+            process_pending_vehicle_model_lifecycle(&context);
+        }
 
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
