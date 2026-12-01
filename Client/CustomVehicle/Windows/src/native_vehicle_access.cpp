@@ -1868,10 +1868,6 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
         || output_set_model_index_address == nullptr
         || output_vehicle_type == nullptr
         || output_dispatch_family == nullptr
-        || output_entity_vtable == output_set_model_index_address
-        || output_vehicle_type == reinterpret_cast<std::int32_t*>(output_entity_vtable)
-        || output_dispatch_family == reinterpret_cast<std::uint8_t*>(output_entity_vtable)
-        || output_dispatch_family == reinterpret_cast<std::uint8_t*>(output_set_model_index_address)
         || !isCommittedWritableRange(output_entity_vtable, sizeof(*output_entity_vtable))
         || !isCommittedWritableRange(
             output_set_model_index_address, sizeof(*output_set_model_index_address))
@@ -1886,6 +1882,35 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
         || native_model_slot > LastVehicleModelInfoSlot)
     {
         return -1;
+    }
+
+    const std::array<const void*, 4> output_addresses{
+        output_entity_vtable,
+        output_set_model_index_address,
+        output_vehicle_type,
+        output_dispatch_family
+    };
+    const std::array<std::size_t, 4> output_sizes{
+        sizeof(*output_entity_vtable),
+        sizeof(*output_set_model_index_address),
+        sizeof(*output_vehicle_type),
+        sizeof(*output_dispatch_family)
+    };
+    for (std::size_t left = 0; left < output_addresses.size(); ++left)
+    {
+        const auto left_start =
+            reinterpret_cast<std::uintptr_t>(output_addresses[left]);
+        const auto left_end = left_start + output_sizes[left];
+        for (std::size_t right = left + 1u; right < output_addresses.size(); ++right)
+        {
+            const auto right_start =
+                reinterpret_cast<std::uintptr_t>(output_addresses[right]);
+            const auto right_end = right_start + output_sizes[right];
+            if (left_start < right_end && right_start < left_end)
+            {
+                return -1;
+            }
+        }
     }
 
     *output_entity_vtable = 0u;
