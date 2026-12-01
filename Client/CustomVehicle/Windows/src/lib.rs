@@ -2489,6 +2489,15 @@ fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
     drop(dff_queue);
     drop(lifecycle);
 
+    if context
+        .vehicle_bindings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .has_work()
+    {
+        return false;
+    }
+
     let backend = context.vehicle_model_backend.load(Ordering::Acquire);
     if !backend.is_null()
         && unsafe { custom_vehicle_native_vehicle_model_backend_size(backend) } != 0
@@ -2564,6 +2573,10 @@ impl BridgeContext {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .begin_retirement();
+        self.vehicle_bindings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .begin_release_all();
 
         // Advance the generation under the same lock used to publish loaded
         // models. This makes disconnect cleanup atomic with load completion.
@@ -3309,6 +3322,11 @@ fn handle_world_vehicle_remove(
                 if !queue.is_null() {
                     unsafe { custom_vehicle_pending_vehicle_queue_cancel(queue, vehicle_id) };
                 }
+                context
+                    .vehicle_bindings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .queue_release(vehicle_id);
             }
         }
     }
