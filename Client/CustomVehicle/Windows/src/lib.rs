@@ -4848,13 +4848,8 @@ mod tests {
         assert!(queue.requests.is_empty());
         assert!(queue.loaded_models.is_empty());
         assert_eq!(queue.buffered_bytes, 0);
-        assert_eq!(
-            queue.take_cleanup(),
-            Some(PendingTxdCleanup {
-                custom_model_id: 30_611,
-                native_teardown_complete: false,
-            })
-        );
+        // Partially loaded transfer owners are cleaned first in request order;
+        // the remaining resident model is appended afterwards.
         assert_eq!(
             queue.take_cleanup(),
             Some(PendingTxdCleanup {
@@ -4866,6 +4861,13 @@ mod tests {
             queue.take_cleanup(),
             Some(PendingTxdCleanup {
                 custom_model_id: 30_613,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_611,
                 native_teardown_complete: false,
             })
         );
