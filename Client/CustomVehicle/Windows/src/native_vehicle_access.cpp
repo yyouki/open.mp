@@ -504,7 +504,12 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, BoatSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, TrainSetModelIndexAddress);
+            *nt_headers, first_section, section_count, TrainSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers,
+            first_section,
+            section_count,
+            custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1861,16 +1866,20 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
     std::int32_t native_model_slot,
     std::uint32_t* output_entity_vtable,
     std::uint32_t* output_set_model_index_address,
+    std::uint32_t* output_delete_rw_object_address,
     std::int32_t* output_vehicle_type,
     std::uint8_t* output_dispatch_family) noexcept
 {
     if (output_entity_vtable == nullptr
         || output_set_model_index_address == nullptr
+        || output_delete_rw_object_address == nullptr
         || output_vehicle_type == nullptr
         || output_dispatch_family == nullptr
         || !isCommittedWritableRange(output_entity_vtable, sizeof(*output_entity_vtable))
         || !isCommittedWritableRange(
             output_set_model_index_address, sizeof(*output_set_model_index_address))
+        || !isCommittedWritableRange(
+            output_delete_rw_object_address, sizeof(*output_delete_rw_object_address))
         || !isCommittedWritableRange(output_vehicle_type, sizeof(*output_vehicle_type))
         || !isCommittedWritableRange(output_dispatch_family, sizeof(*output_dispatch_family))
         || gta_vehicle_handle <= 0
@@ -1884,15 +1893,17 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
         return -1;
     }
 
-    const std::array<const void*, 4> output_addresses{
+    const std::array<const void*, 5> output_addresses{
         output_entity_vtable,
         output_set_model_index_address,
+        output_delete_rw_object_address,
         output_vehicle_type,
         output_dispatch_family
     };
-    const std::array<std::size_t, 4> output_sizes{
+    const std::array<std::size_t, 5> output_sizes{
         sizeof(*output_entity_vtable),
         sizeof(*output_set_model_index_address),
+        sizeof(*output_delete_rw_object_address),
         sizeof(*output_vehicle_type),
         sizeof(*output_dispatch_family)
     };
@@ -1915,6 +1926,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
 
     *output_entity_vtable = 0u;
     *output_set_model_index_address = 0u;
+    *output_delete_rw_object_address = 0u;
     *output_vehicle_type = -1;
     *output_dispatch_family = static_cast<std::uint8_t>(
         custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Unknown);
@@ -1997,6 +2009,31 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
         return -3;
     }
 
+    constexpr std::size_t delete_rw_object_slot_offset =
+        custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectVtableSlot * sizeof(std::uint32_t);
+    if (delete_rw_object_slot_offset
+        > std::numeric_limits<std::uintptr_t>::max() - entity_vtable
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(entity_vtable)),
+            delete_rw_object_slot_offset + sizeof(std::uint32_t)))
+    {
+        return -2;
+    }
+
+    std::uint32_t live_delete_rw_object_address = 0u;
+    const auto live_delete_rw_object_entry = reinterpret_cast<const void*>(
+        static_cast<std::uintptr_t>(entity_vtable) + delete_rw_object_slot_offset);
+    std::memcpy(
+        &live_delete_rw_object_address,
+        live_delete_rw_object_entry,
+        sizeof(live_delete_rw_object_address));
+    if (live_delete_rw_object_address != dispatch_profile.delete_rw_object_address
+        || live_delete_rw_object_address
+            != custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectAddress)
+    {
+        return -3;
+    }
+
     void* base_model_info_address = nullptr;
     if (!readModelInfoPointer(expected_base_model_id, base_model_info_address, false)
         || base_model_info_address == nullptr
@@ -2070,6 +2107,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
 
     *output_entity_vtable = entity_vtable;
     *output_set_model_index_address = live_set_model_index_address;
+    *output_delete_rw_object_address = live_delete_rw_object_address;
     *output_vehicle_type = vehicle_type;
     *output_dispatch_family = static_cast<std::uint8_t>(dispatch_profile.family);
     return 1;
