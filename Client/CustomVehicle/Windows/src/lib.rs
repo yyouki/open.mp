@@ -4615,6 +4615,7 @@ mod tests {
         PendingTxdCleanup, PendingTxdLoadRequest, TxdLoadOperationResult,
         TxdLoadQueueState, TxdSlotOperationKind,
         TxdSlotOperationRequest, TxdSlotOperationResult, TxdSlotOperationState,
+        VehicleLifecycleState,
         MAX_PENDING_TXD_LOAD_BYTES, custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
@@ -4762,6 +4763,53 @@ mod tests {
         assert_eq!(queue.buffered_bytes, 0);
         // A local Arc can outlive queue removal until the native stream call returns.
         assert_eq!(bytes.len(), 8);
+    }
+
+    #[test]
+    fn dff_load_queue_rejects_bytes_from_a_previous_connection_generation() {
+        let mut queue = DffLoadQueueState::default();
+        queue.enqueue(PendingDffAsset {
+            checksum: 0x55667788,
+            expected_size: 8,
+            connection_generation: 21,
+            bytes: Arc::new(vec![0x10, 0, 0, 0, 4, 0, 0, 0]),
+            model_ids: vec![30_401],
+            attached_model_ids: Vec::new(),
+        });
+        let model = CustomVehicleModelRequestV1 {
+            new_id: 30_401,
+            dff_checksum: 0x55667788,
+            dff_size: 8,
+            ..CustomVehicleModelRequestV1::default()
+        };
+
+        assert!(queue.bytes_for_model(&model, 21).is_some());
+        assert!(queue.bytes_for_model(&model, 22).is_none());
+    }
+
+    #[test]
+    fn lifecycle_retires_old_model_before_registering_replacement_generation() {
+        let mut lifecycle = VehicleLifecycleState::default();
+        lifecycle.register_model(30_501);
+        lifecycle.mark_failed(30_501);
+        assert!(lifecycle.is_failed(30_501));
+
+        lifecycle.begin_retirement();
+        assert!(!lifecycle.is_failed(30_501));
+        assert!(lifecycle.has_pending_retirement());
+        assert_eq!(lifecycle.take_retiring(), Some(30_501));
+
+        lifecycle.requeue_retiring(30_501);
+        assert!(lifecycle.has_pending_retirement());
+        assert_eq!(lifecycle.take_retiring(), Some(30_501));
+        lifecycle.finish_retiring(30_501);
+        assert!(!lifecycle.has_pending_retirement());
+
+        // The manifest's new generation can be registered after old native
+        // ownership has been fully retired.
+        lifecycle.register_model(30_501);
+        assert!(!lifecycle.is_failed(30_501));
+        assert!(!lifecycle.has_pending_retirement());
     }
 
     #[test]
