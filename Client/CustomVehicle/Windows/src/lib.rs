@@ -1383,6 +1383,44 @@ fn native_vehicle_model_callbacks(
     }
 }
 
+fn prepare_vehicle_manifest_generations(context: &BridgeContext) -> bool {
+    // Retirement is deliberately discovered before the TXD download queue is
+    // consumed. Otherwise a new TXD request using the same custom ID could see
+    // the previous generation's loaded_models marker/native mapping and ACK
+    // without loading the replacement dictionary.
+    if context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .has_pending_retirement()
+    {
+        return true;
+    }
+
+    let adapter = context.adapter();
+    if adapter.is_null() {
+        return false;
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } == 1 {
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .register_model(&model);
+        }
+    }
+
+    context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .has_pending_retirement()
+}
+
 fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
     let backend = context.vehicle_model_backend.load(Ordering::Acquire);
     if backend.is_null() {
@@ -1431,6 +1469,12 @@ fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
                     return true;
                 }
                 context
+                    .txd_load_queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .loaded_models
+                    .retain(|model_id| *model_id != custom_model_id);
+                context
                     .vehicle_lifecycle
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -1469,14 +1513,7 @@ fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
     for index in 0..model_count {
         let mut model = CustomVehicleModelRequestV1::default();
         if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } == 1 {
-            let may_activate = context
-                .vehicle_lifecycle
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .register_model(&model);
-            if may_activate {
-                model_requests.push(model);
-            }
+            model_requests.push(model);
         }
     }
 
