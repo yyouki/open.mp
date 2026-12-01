@@ -20,6 +20,32 @@ static_assert(offsetof(custom_vehicle::gta_sa::TxdDefLayout, reference_count) ==
 static_assert(offsetof(custom_vehicle::gta_sa::TxdDefLayout, parent_index) == 0x06);
 static_assert(offsetof(custom_vehicle::gta_sa::TxdDefLayout, name_hash) == 0x08);
 
+static_assert(custom_vehicle::gta_sa::VehicleEntitySetModelIndexVtableSlot == 5);
+static_assert(custom_vehicle::gta_sa::VehicleEntityDispatchProfiles.size() == 10);
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871120u).set_model_index_address
+    == 0x006A6590u);
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00871528u).set_model_index_address
+    == 0x006B8970u);
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x008721A0u).set_model_index_address
+    == 0x006F1140u);
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00872370u).set_model_index_address
+    == 0x006F5530u);
+static_assert(
+    custom_vehicle::gta_sa::vehicleEntityDispatchProfile(0x00863928u).family
+    == custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Unknown);
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    11, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Automobile));
+static_assert(custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    10, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Bike));
+static_assert(!custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    5, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Bike));
+static_assert(!custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+    4, custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Boat));
+
 namespace
 {
 using custom_vehicle::gta_sa::StreamingInfoLayout;
