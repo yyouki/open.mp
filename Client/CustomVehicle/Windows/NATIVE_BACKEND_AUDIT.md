@@ -588,12 +588,20 @@ live dispatch family.
 | `CTrain` | `0x872370` | `0x6F5530` |
 
 The preflight deliberately excludes unknown vtables and the generic `CVehicle`
-base. Automobile-derived types share the automobile setter but each concrete
-vtable remains listed separately. Bikes/BMX, boats, and trains use their own
-verified setter path. The `vehicle_type` family gate accepts only automobile
-family types 0, 1, 2, 3, 4, 7, 8, and 11; bike/BMX types 9/10; boat type 5;
-and train type 6. The custom clone's type must also exactly equal the selected
-stock base model's type.
+base. The six automobile-family entries are `CAutomobile` plus
+`CMonsterTruck`, `CQuadBike`, `CHeli`, `CPlane`, and `CTrailer`; the
+pinned class declarations confirm those five subclasses inherit
+`CAutomobile`, so their virtual slot resolves to `CAutomobile::SetModelIndex`.
+`CBmx` inherits `CBike` and therefore shares `CBike::SetModelIndex`.
+Each concrete vtable remains explicitly listed so a new/unrecognized subclass
+cannot be accepted merely because its model type looks compatible. Boats and
+trains use their own verified setter path.
+
+The `vehicle_type` family gate accepts only automobile family types 0, 1, 2,
+3, 4, 7, 8, and 11; bike/BMX types 9/10; boat type 5; and train type 6. The
+custom clone's type must also exactly equal the selected stock base model's
+type. Compile-time assertions pin all ten vtable profiles and all twelve
+supported model-type/family mappings.
 
 `custom_vehicle_windows_native_preflight_vehicle_model_swap` is diagnostic
 only. It returns copied integers (entity vtable, setter address, vehicle type,
@@ -629,12 +637,18 @@ Pinned sources for the vtable and method addresses:
 [CEntity](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Entity.h),
 [CVehicle](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Vehicle.cpp),
 [CAutomobile](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Automobile.cpp),
+[CMonsterTruck](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/MonsterTruck.cpp),
+[CQuadBike](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/QuadBike.cpp),
+[CHeli](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Heli.cpp),
+[CPlane](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Plane.cpp),
+[CTrailer](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Trailer.cpp),
 [CBike](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Bike.cpp),
 [CBmx](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Bmx.cpp),
 [CBoat](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Boat.cpp),
 and
 [CTrain](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Train.cpp).
-These addresses are for GTA SA 1.0 US x86 only.
+The class definitions in the corresponding `.h` files confirm the inheritance
+used above. These addresses are for GTA SA 1.0 US x86 only.
 ## Implementation sequence
 
 Keep this backend inside `Client/CustomVehicle/Windows`; do not restructure the
