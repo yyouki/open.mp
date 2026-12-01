@@ -695,11 +695,16 @@ impl TxdLoadQueueState {
             .iter()
             .map(|request| request.bytes.len())
             .sum::<usize>();
-        let partial_ids = self
-            .requests
-            .iter()
-            .flat_map(|request| request.loaded_model_ids.iter().copied())
-            .collect::<Vec<_>>();
+        // Include fully loaded models too. Disconnect can race between
+        // TXD completion and the lifecycle tick that registers the manifest ID.
+        // The registry may own a native TXD slot even when no lifecycle entry
+        // exists yet, so clearing loaded_models without queuing it would leak it.
+        let mut partial_ids = self.loaded_models.clone();
+        partial_ids.extend(
+            self.requests
+                .iter()
+                .flat_map(|request| request.loaded_model_ids.iter().copied()),
+        );
 
         self.requests.clear();
         self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
@@ -4724,6 +4729,48 @@ mod tests {
         assert_eq!(queue.buffered_bytes, 0);
         // A local Arc can outlive queue removal until the native stream call returns.
         assert_eq!(bytes.len(), 8);
+    }
+
+    #[test]
+    fn txd_session_reset_schedules_completed_and_partially_loaded_models() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.record_loaded_models(&[30_611, 30_612]);
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0xA1B2C3D4,
+            expected_size: 4,
+            connection_generation: 44,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: VecDeque::from([30_612, 30_613]),
+            loaded_model_ids: vec![30_613],
+        });
+
+        queue.clear_waiting_for_lifecycle();
+
+        assert!(queue.requests.is_empty());
+        assert!(queue.loaded_models.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_611,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_612,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_613,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(queue.take_cleanup(), None);
     }
 
     #[test]
