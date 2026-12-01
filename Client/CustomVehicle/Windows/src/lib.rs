@@ -443,6 +443,7 @@ struct DownloadJob {
     asset_type: u8,
     checksum: u32,
     expected_size: u32,
+    connection_generation: u32,
     url: String,
 }
 
@@ -3105,6 +3106,7 @@ unsafe extern "C" fn begin_download_callback(
                 asset_type,
                 checksum,
                 expected_size,
+                connection_generation: context.connection_generation.load(Ordering::Acquire),
                 url: url.to_owned(),
             }))
             .is_ok()
@@ -3166,7 +3168,10 @@ fn enqueue_verified_txd_load(
 
     let byte_count = bytes.len();
     let retained_bytes = Arc::new(bytes);
-    let request_generation = context.connection_generation.load(Ordering::Acquire);
+    let request_generation = job.connection_generation;
+    if context.connection_generation.load(Ordering::Acquire) != request_generation {
+        return false;
+    }
     let mut queue = context
         .txd_load_queue
         .lock()
@@ -3276,7 +3281,10 @@ fn enqueue_verified_dff_load(
     }
 
     let byte_count = retained_bytes.len();
-    let generation = context.connection_generation.load(Ordering::Acquire);
+    let generation = job.connection_generation;
+    if context.connection_generation.load(Ordering::Acquire) != generation {
+        return false;
+    }
     let mut queue = context
         .dff_load_queue
         .lock()
