@@ -954,6 +954,7 @@ struct BridgeContext {
     dff_load_queue: Mutex<DffLoadQueueState>,
     dff_load_queue_changed: Condvar,
     vehicle_lifecycle: Mutex<VehicleLifecycleState>,
+    session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
@@ -2331,6 +2332,14 @@ impl BridgeContext {
     }
 
     fn clear_waiting_txd_loads(&self) {
+        // Serialize session generation changes with all worker-side asset
+        // completion calls. A stale download must never complete a new session's
+        // active request, even when both sessions use the same checksum.
+        let _completion_guard = self
+            .session_completion
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+
         let mut queue = self
             .txd_load_queue
             .lock()
@@ -2707,6 +2716,7 @@ fn initialize() {
         dff_load_queue: Mutex::new(DffLoadQueueState::default()),
         dff_load_queue_changed: Condvar::new(),
         vehicle_lifecycle: Mutex::new(VehicleLifecycleState::default()),
+        session_completion: Mutex::new(()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
@@ -3127,6 +3137,37 @@ unsafe extern "C" fn begin_download_callback(
         }
     })
     .unwrap_or(0)
+}
+
+fn complete_asset_for_generation(
+    context: &BridgeContext,
+    generation: u32,
+    adapter: *mut CustomVehicleAdapter,
+    asset_type: u8,
+    checksum: u32,
+    bytes: &[u8],
+) -> bool {
+    let _completion_guard = context
+        .session_completion
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+
+    if adapter.is_null()
+        || context.stopping.load(Ordering::Acquire)
+        || context.connection_generation.load(Ordering::Acquire) != generation
+    {
+        return false;
+    }
+
+    unsafe {
+        custom_vehicle_adapter_complete_asset(
+            adapter,
+            asset_type,
+            checksum,
+            bytes.as_ptr(),
+            bytes.len(),
+        )
+    } != 0
 }
 
 fn matching_txd_model_ids(
