@@ -80,7 +80,8 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   `CEntity::m_nModelIndex` at offset `0x22` and entity type at offset `0x36`.
   It then runs a read-only model-swap preflight: the live vtable must be one of
   the exact supported GTA SA 1.0 US vehicle classes, vtable slot 5 must contain
-  the expected class-specific `SetModelIndex` function, the native custom
+  the expected class-specific `SetModelIndex` function, and slot 8 must
+  contain the verified `CVehicle::DeleteRwObject` function. The native custom
   model-info clone must own an attached clump/vehicle structure, and its
   `vehicle_type` must match the base model and the entity dispatch family.
   The helper returns only copied integers; it never returns or stores a GTA
@@ -90,8 +91,9 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   `CustomVehicleWindows_PendingVehicleIdOnGameThread`,
   `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`,
   `CustomVehicleWindows_PendingVehicleModelIdOnGameThread`, and the read-only
-  dispatch preflight status/vtable/setter/type/family getters. A successful
-  preflight is not a vehicle swap: this code does not call the setter yet.
+  dispatch preflight status/vtable/setter/deleter/type/family getters. A
+  successful preflight is not a vehicle swap: this code does not call either
+  method yet.
 - Unregisters the game-thread callback with `unregister_and_wait` before releasing
   its callback context, queue, or workers. A failed drain keeps those dependencies
   alive for a later shutdown retry.
