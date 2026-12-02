@@ -49,10 +49,8 @@ inline constexpr std::uintptr_t TrainVtableAddress = 0x00872370u;
 [[nodiscard]] constexpr std::uintptr_t resolveSetModelIndexFunction(
     std::uintptr_t vtable) noexcept
 {
-    if (vtable == VehicleVtableAddress)
-    {
-        return VehicleSetModelIndexAddress;
-    }
+    // The generic CVehicle base is intentionally unsupported: require one of
+    // the concrete vtables whose setter and DeleteRwObject entries are audited.
     if (vtable == AutomobileVtableAddress
         || vtable == PlaneVtableAddress
         || vtable == HeliVtableAddress
