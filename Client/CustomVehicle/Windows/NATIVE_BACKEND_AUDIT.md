@@ -728,33 +728,32 @@ address, vehicle type,
 dispatch family) and never returns a GTA pointer, calls the setter, deletes an
 RW object, or changes a vehicle. The Rust game-thread probe exposes the latest
 preflight status and fields through the `CustomVehicleWindows_PendingVehicle*`
-diagnostic exports. A successful read-only preflight is **not** proof that a
-swap has been performed.
+diagnostic exports. A successful read-only preflight is **not** proof by itself that a swap has
+been performed; it only reports whether the entity and custom model currently
+satisfy the native preconditions.
 
-A real swap remains blocked until its mutation and rollback lifecycle is
-implemented. The source confirms:
+The mutating path is implemented by
+`custom_vehicle_windows_native_set_vehicle_model_index`. Immediately before
+mutation it revalidates the generation-tagged GTA vehicle-pool handle, the
+expected stock base model, backend ownership of the active model-info clone and
+clump, and the live slot-5/slot-8 function pointers. It rejects generic,
+unknown, and third-party vtables. The setter dispatches the verified
+class-specific `SetModelIndex` implementation after the vehicle's existing
+`DeleteRwObject` path has removed the old RenderWare instance.
 
-- `CEntity::SetModelIndex` calls `SetModelIndexNoCreate` and then
-  `CreateRwObject`; it does not remove the current RW object first.
-- `CVehicle::DeleteRwObject` (`0x6D6410`) removes the remap TXD and upgrades,
-  then delegates to `CEntity::DeleteRwObject`. All currently accepted
-  concrete subclasses inherit this vehicle teardown entry at vtable slot 8.
-- `CVehicle::SetModelIndex` performs vehicle setup (plate texture, extras,
-  passenger capacity, RC flags, and weapon state).
-- `CAutomobile::SetModelIndex`, `CBike::SetModelIndex`, `CBoat::SetModelIndex`,
-  and `CTrain::SetModelIndex` add class-specific frame-node initialization.
-- `CVehicle::DeleteRwObject` clears remap TXD/upgrades before delegating to
-  `CEntity::DeleteRwObject`, which tears down the RW object, model reference,
-  streaming link, and effects.
+The native helper snapshots installed upgrade IDs, remap index, and the vehicle
+flag word before teardown. It reapplies upgrades and remap state after the
+custom model is created. If restoration fails, it attempts to rebuild the stock
+base model and restore those appearance components. A failed or unverifiable
+rollback returns a distinct status so the Rust consumer retains the model
+binding instead of freeing a slot that the entity may still reference.
 
-So the mutation stage must use the verified virtual DeleteRwObject/setter path,
-save and restore tuning/paintjob/colours/damage/vehicle-specific state, and
-prove rollback leaves the original base vehicle usable. It must also bind the
-SA-MP vehicle-pool ID to the active custom model through the existing
-generation-tagged `VehicleModelBinding` lease before the custom model can
-retire, and release only that exact token after vehicle teardown is confirmed.
-The Windows game-thread adapter now uses the shared-core binding APIs to retain
-the exact generation token until native vehicle teardown is confirmed.
+The Windows game-thread consumer uses the generation-tagged
+`VehicleModelBinding` lease and defers release until stream-out cleanup confirms
+that the old entity is absent or no longer references the custom native slot.
+The method dispatch and rollback path have compile-time/source-level coverage,
+but still require in-game testing for damage, paintjob, colours, vehicle-specific
+state, and actual RenderWare/collision behaviour.
 
 Pinned sources for the vtable and method addresses:
 [GTA-reversed CPlaceable](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Placeable.h),
