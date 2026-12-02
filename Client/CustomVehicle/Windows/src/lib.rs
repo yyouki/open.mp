@@ -2426,6 +2426,10 @@ impl BridgeContext {
         if !queue.is_null() {
             unsafe { custom_vehicle_pending_vehicle_queue_clear(queue) };
         }
+        self.pending_vehicle_removals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         self.pending_vehicle_count_on_game_thread
             .store(0, Ordering::Release);
         self.clear_pending_vehicle_probe();
@@ -3138,6 +3142,13 @@ fn handle_world_vehicle_remove(
                 let queue = context.pending_vehicle_queue();
                 if !queue.is_null() {
                     unsafe { custom_vehicle_pending_vehicle_queue_cancel(queue, vehicle_id) };
+                }
+                let mut removals = context
+                    .pending_vehicle_removals
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if !removals.contains(&vehicle_id) {
+                    removals.push_back(vehicle_id);
                 }
             }
         }
