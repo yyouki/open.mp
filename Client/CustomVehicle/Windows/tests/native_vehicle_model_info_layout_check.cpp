@@ -74,7 +74,7 @@ constexpr auto makeVehicleModelInfoFixture() noexcept
     model.clump_model_info.base.object_info_index = 43;
     model.clump_model_info.base.renderware_object = 0x12345678;
     model.clump_model_info.base.collision_model = 0xCAFEBABE;
-    model.clump_model_info.base.flags = 0xA5E7;
+    model.clump_model_info.base.flags = 0xADEF;
     model.vehicle_type = 4;
     model.front_wheel_size = 0.75F;
     return model;
@@ -96,8 +96,12 @@ static_assert(BaseVehicleModelInfo.clump_model_info.base.two_d_effect_count == 7
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.object_info_index == -1);
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.renderware_object == 0);
 static_assert(PreparedVehicleModelInfo.clump_model_info.base.collision_model == 0xCAFEBABE);
-static_assert(PreparedVehicleModelInfo.clump_model_info.base.flags == 0xA5C7);
+static_assert(PreparedVehicleModelInfo.clump_model_info.base.flags == 0xA5CF);
+static_assert((BaseVehicleModelInfo.clump_model_info.base.flags & custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag) != 0);
 static_assert((BaseVehicleModelInfo.clump_model_info.base.flags & custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag) != 0);
+static_assert((BaseVehicleModelInfo.clump_model_info.base.flags & custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag) != 0);
+static_assert((PreparedVehicleModelInfo.clump_model_info.base.flags & custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag) == 0);
+static_assert((PreparedVehicleModelInfo.clump_model_info.base.flags & custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag) == 0);
 static_assert(PreparedVehicleModelInfo.vehicle_structure == nullptr);
 static_assert(PreparedVehicleModelInfo.vehicle_type == BaseVehicleModelInfo.vehicle_type);
 static_assert(PreparedVehicleModelInfo.front_wheel_size == BaseVehicleModelInfo.front_wheel_size);

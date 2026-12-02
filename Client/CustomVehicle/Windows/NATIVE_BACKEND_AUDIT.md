@@ -413,6 +413,61 @@ The project's envelope helper verifies that ID and that the declared payload
 size exactly matches the remaining bytes; it does not replace GTA's internal
 dictionary parser or validate nested texture data.
 
+The RenderWare chunk header is 12 bytes: chunk ID, payload size, and library
+version, each a little-endian 32-bit value. The TXD chunk ID is `0x16` and the
+DFF clump chunk ID is `0x10`. The helpers verify the expected outer ID and that
+the declared payload size exactly matches the remaining bytes; they do not
+replace GTA's nested dictionary/clump parsers or validate nested geometry,
+materials, plugin data, or collision records.
+
+### Vehicle DFF memory-loader sequence
+
+The Windows x86 native accessor now contains
+`custom_vehicle_windows_native_load_vehicle_dff_from_memory` and
+`custom_vehicle_windows_native_unload_vehicle_dff`. The DFF loader requires
+an owned/published model-info clone, the corresponding backend-owned TXD with
+its temporary loader reference still held, a readable immutable DFF buffer,
+and at least one free `CVehicleStructure` slot.
+
+The loader reproduces the vehicle-specific `CStreaming::ConvertBufferToObject`
+and `CFileLoader::LoadClumpFile` context ordering:
+
+1. Call `CTxdStore::PushCurrentTxd` (`0x7316A0`) to save the current
+   RenderWare dictionary, then `CTxdStore::SetCurrentTxd(customTxdSlot)`
+   (`0x7319C0`). The DFF's materials must resolve against the custom TXD.
+2. Detach only the clone's shared collision pointer. Do not destroy the base
+   model's collision resource.
+3. Set `CCollisionPlugin::ms_currentModel` through the pinned
+   `CCollisionPlugin::SetModelInfo(clone)` entry (`0x41B350`), then call
+   `CVehicleModelInfo::UseCommonVehicleTexDicationary` (`0x4C75A0`) so
+   vehicle/remap textures can also resolve from the common vehicle dictionary.
+4. Open the caller-owned buffer with the 12-byte `RwStreamMemory` layout and
+   call `RpClumpStreamRead` (`0x74B420`). The buffer remains immutable and
+   alive until the synchronous reader returns and `RwStreamClose` completes.
+5. Immediately restore collision context with `SetModelInfo(nullptr)` and
+   restore the previous texture-find callback with
+   `StopUsingCommonVehicleTexDicationary` (`0x4C75C0`). Keep the custom TXD
+   selected while calling the vehicle-specific `SetClump` path.
+6. Require the 50-entry vehicle-structure pool preflight to show free capacity,
+   then call `CVehicleModelInfo::SetClump` (`0x4C95C0`). This creates the
+   `CVehicleStructure`, attaches the clump, and takes the model-owned TXD
+   reference.
+7. Only after the clump and structure pointers are verified does the loader
+   release the temporary TXD loader reference. Finally call
+   `CTxdStore::PopCurrentTxd` (`0x7316B0`) to restore the caller's dictionary.
+   The current-TXD scope deliberately lasts through `SetClump`, matching the
+   original streaming call order.
+
+On unload, `CVehicleModelInfo::DeleteRwObject` (`0x4C9890`) releases the
+visual structure, clump and clump-owned TXD reference. The backend then restores
+the shared base collision pointer and permits model-info clone destruction.
+The DFF APIs are native primitives at this stage; they are **not yet wired** to
+the Rust download worker or `VehicleModelLifecycleController`. The downloaded
+DFF is not yet held by a game-thread transfer queue, and protocol DFF
+completion/asset readiness must not be mistaken for native clump attachment.
+
+
+
 For a TXD, prefer the native `CTxdStore::LoadTxd(index, stream)` entry
 (`0x731DD0`) rather than calling `RwTexDictionaryGtaStreamRead` directly.
 It validates the TXD chunk, creates the dictionary, and applies the TXD parent
@@ -430,26 +485,41 @@ The audited `CTxdStore::LoadTxd` implementation is pinned to
 These are profile-specific native entry points; they must be called only on
 the verified GTA SA 1.0 US game thread with the RenderWare runtime initialized.
 
-### Embedded collision is a separate ownership milestone
+### Embedded collision context and ownership
 
-The DFF collision plugin's stream reader obtains its target model through
-`CCollisionPlugin::ms_currentModel` and installs a newly read collision model
-on that target. The MTA vehicle DFF path first removes the existing collision
-model before parsing. That exact sequence cannot be copied blindly here:
-our shallow clone initially shares the base model's collision pointer and has
-the collision-ownership flag cleared.
+The collision plugin's stream reader targets
+`CCollisionPlugin::ms_currentModel` and installs a newly allocated
+`CColModel` through `CBaseModelInfo::SetColModel(newModel, true)`. The
+vehicle DFF path therefore establishes `CCollisionPlugin::SetModelInfo(clone)`
+(`0x41B350`) before parsing and resets it to null immediately after the
+stream read.
 
-Until an independent collision allocation/ownership path is implemented and
-tested, the first renderer milestone should either:
+The shallow clone initially shares its base model's collision pointer. The
+native DFF loader does **not** call `DeleteCollisionModel` on that shared
+pointer. Instead it temporarily clears the clone's pointer and collision
+ownership flags before the stream read:
 
-- accept only DFFs without embedded collision chunks and retain the compatible
-  base vehicle collision; or
-- add a distinct owned collision-model stage, with a verified rollback path
-  that never destroys the source model's collision.
+- If the DFF has no embedded collision chunk, the clone restores the pinned
+  base collision pointer and its original collision-related flags.
+- If the plugin installs a new collision model, the loader verifies the full
+  `CColModel` header and `bIsLod` state, then marks the private collision as
+  owned by the clone. `CVehicleModelInfo::DeleteRwObject` can then release it
+  through the model's normal `CClumpModelInfo` cleanup path.
+- If parsing or attachment fails, the loader calls the pinned
+  `CBaseModelInfo::DeleteCollisionModel` only for a verified private
+  collision pointer, then restores the shared base pointer. It never asks GTA
+  to delete the source model's shared collision.
+- During unload, `CVehicleModelInfo::DeleteRwObject` destroys the clump and
+  vehicle structure and releases a private collision. The backend verifies
+  the clone has no clump/structure and restores the pinned shared collision
+  pointer before freeing the clone.
 
-Do not enable arbitrary embedded collision replacement merely by setting the
-clone's ownership bit. The pointer, ownership flag, source reference, and
-collision teardown must change together.
+The original base model remains pinned through `CBaseModelInfo::AddRef` until
+the clone is fully destroyed. The source model's collision pointer and native
+model-info slot are checked again during teardown. This is an implemented,
+compile-gated ownership path, not yet proof of in-game collision correctness;
+it still needs runtime validation with DFFs that contain collision chunks and
+DFFs that do not.
 
 ### Vehicle visual-structure pool
 

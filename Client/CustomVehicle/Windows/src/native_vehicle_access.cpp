@@ -31,6 +31,17 @@ inline constexpr std::uintptr_t RwStreamCloseAddress = 0x007ECE20u;
 inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
 inline constexpr std::uintptr_t BaseModelInfoAddRefAddress = 0x004C4BA0u;
 inline constexpr std::uintptr_t BaseModelInfoRemoveRefAddress = 0x004C4BB0u;
+inline constexpr std::uintptr_t BaseModelInfoDeleteCollisionModelAddress = 0x004C4C40u;
+inline constexpr std::uintptr_t TxdStorePushCurrentTxdAddress = 0x007316A0u;
+inline constexpr std::uintptr_t TxdStorePopCurrentTxdAddress = 0x007316B0u;
+inline constexpr std::uintptr_t TxdStoreSetCurrentTxdAddress = 0x007319C0u;
+inline constexpr std::uintptr_t CollisionPluginSetModelInfoAddress = 0x0041B350u;
+inline constexpr std::uintptr_t VehicleModelInfoUseCommonTxdCallbackAddress = 0x004C75A0u;
+inline constexpr std::uintptr_t VehicleModelInfoStopCommonTxdCallbackAddress = 0x004C75C0u;
+inline constexpr std::uintptr_t RpClumpStreamReadAddress = 0x0074B420u;
+inline constexpr std::uintptr_t RpClumpDestroyAddress = 0x0074A310u;
+inline constexpr std::uintptr_t VehicleModelInfoSetClumpAddress = 0x004C95C0u;
+inline constexpr std::uintptr_t VehicleModelInfoDeleteRwObjectAddress = 0x004C9890u;
 inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -132,6 +143,10 @@ struct BackendVehicleModelInfoOwnership
     std::int32_t base_model_id = -1;
     void* source_model_info = nullptr;
     bool source_reference_held = false;
+    std::uint32_t shared_collision_model = 0u;
+    std::uint16_t shared_collision_flags = 0u;
+    bool clump_attached = false;
+    void* pending_unattached_clump = nullptr;
     custom_vehicle::gta_sa::VehicleModelInfoLayout* clone = nullptr;
 };
 
@@ -455,7 +470,29 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, BaseModelInfoAddRefAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, BaseModelInfoRemoveRefAddress);
+            *nt_headers, first_section, section_count, BaseModelInfoRemoveRefAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BaseModelInfoDeleteCollisionModelAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStorePushCurrentTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStorePopCurrentTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TxdStoreSetCurrentTxdAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, CollisionPluginSetModelInfoAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoUseCommonTxdCallbackAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoStopCommonTxdCallbackAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, RpClumpStreamReadAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, RpClumpDestroyAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoSetClumpAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1098,6 +1135,14 @@ extern "C" std::int32_t custom_vehicle_windows_native_create_vehicle_model_info(
     ownership.base_model_id = base_model_id;
     ownership.source_model_info = source_model_info;
     ownership.source_reference_held = true;
+    ownership.shared_collision_model = clone->clump_model_info.base.collision_model;
+    ownership.shared_collision_flags = static_cast<std::uint16_t>(
+        clone->clump_model_info.base.flags
+        & (custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag
+            | custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
+            | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag
+            | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag));
+    ownership.clump_attached = false;
     ownership.clone = clone;
 
     return 1;
@@ -1150,10 +1195,14 @@ extern "C" std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info
     custom_vehicle::gta_sa::VehicleModelInfoLayout clone_snapshot {};
     std::memcpy(&clone_snapshot, clone, sizeof(clone_snapshot));
     if (clone_snapshot.clump_model_info.base.renderware_object != 0u
-        || clone_snapshot.vehicle_structure != nullptr)
+        || clone_snapshot.vehicle_structure != nullptr
+        || ownership.clump_attached
+        || ownership.pending_unattached_clump != nullptr
+        || clone_snapshot.clump_model_info.base.collision_model
+            != ownership.shared_collision_model)
     {
-        // The later clump/vehicle-structure stage has not been implemented here.
-        // Never free a model-info clone that still owns RenderWare resources.
+        // A clone with a clump, vehicle structure, or unreturned private
+        // collision resource must pass the native DFF unload stage first.
         return 0;
     }
 
@@ -1221,6 +1270,518 @@ extern "C" std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info
     // The native call is pinned to the verified 1.0 US x86 entry point.
     delete clone;
     ownership = BackendVehicleModelInfoOwnership {};
+    return 1;
+}
+
+namespace
+{
+inline constexpr std::uint16_t VehicleCollisionOwnershipMask =
+    custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag
+    | custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
+    | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag
+    | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag;
+
+bool destroyUnattachedDffClump(
+    BackendVehicleModelInfoOwnership& ownership,
+    void* clump) noexcept
+{
+    if (clump == nullptr)
+    {
+        return true;
+    }
+
+    using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
+    if (reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(clump) != 0)
+    {
+        return true;
+    }
+
+    // Do not restore/free collision or clone ownership while the RW clump
+    // destroy operation reports failure. A later unload call can retry.
+    ownership.pending_unattached_clump = clump;
+    return false;
+}
+
+bool retryUnattachedDffClumpDestroy(
+    BackendVehicleModelInfoOwnership& ownership) noexcept
+{
+    if (ownership.pending_unattached_clump == nullptr)
+    {
+        return true;
+    }
+
+    using DestroyClumpFunction = std::int32_t (__cdecl*)(void*);
+    if (reinterpret_cast<DestroyClumpFunction>(RpClumpDestroyAddress)(
+            ownership.pending_unattached_clump) == 0)
+    {
+        return false;
+    }
+
+    ownership.pending_unattached_clump = nullptr;
+    return true;
+}
+
+bool restoreSharedVehicleCollision(
+    BackendVehicleModelInfoOwnership& ownership) noexcept
+{
+    auto* clone = ownership.clone;
+    if (clone == nullptr
+        || !isCommittedWritableRange(clone, sizeof(*clone)))
+    {
+        return false;
+    }
+
+    auto& model_base = clone->clump_model_info.base;
+    if (model_base.collision_model != ownership.shared_collision_model
+        && model_base.collision_model != 0u)
+    {
+        // The DFF collision plugin uses SetColModel(newModel, true), which sets
+        // bIsLod. DeleteCollisionModel frees that private CColModel only when
+        // this bit is set, then clears the pointer.
+        if ((model_base.flags & custom_vehicle::gta_sa::BaseModelInfoIsLodFlag) == 0u
+            || !isCommittedReadableRange(
+                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
+                    model_base.collision_model)),
+                0x30u))
+        {
+            return false;
+        }
+
+        using DeleteCollisionModelFunction = void (__thiscall*)(void*);
+        const auto delete_collision_model =
+            reinterpret_cast<DeleteCollisionModelFunction>(BaseModelInfoDeleteCollisionModelAddress);
+        delete_collision_model(clone);
+        if (model_base.collision_model != 0u)
+        {
+            return false;
+        }
+    }
+
+    model_base.collision_model = ownership.shared_collision_model;
+    model_base.flags = static_cast<std::uint16_t>(
+        (model_base.flags & ~VehicleCollisionOwnershipMask)
+        | ownership.shared_collision_flags);
+    return true;
+}
+
+class VehicleDffGlobalContext final
+{
+public:
+    explicit VehicleDffGlobalContext(
+        std::int32_t txd_pool_slot,
+        custom_vehicle::gta_sa::VehicleModelInfoLayout* model_info) noexcept
+    {
+        using VoidFunction = void (__cdecl*)();
+        using SetCurrentTxdFunction = void (__cdecl*)(std::int32_t);
+        using SetCollisionModelInfoFunction = void (__cdecl*)(void*);
+
+        reinterpret_cast<VoidFunction>(TxdStorePushCurrentTxdAddress)();
+        current_txd_pushed_ = true;
+
+        reinterpret_cast<SetCurrentTxdFunction>(TxdStoreSetCurrentTxdAddress)(txd_pool_slot);
+
+        reinterpret_cast<SetCollisionModelInfoFunction>(CollisionPluginSetModelInfoAddress)(model_info);
+        collision_context_set_ = true;
+
+        reinterpret_cast<VoidFunction>(VehicleModelInfoUseCommonTxdCallbackAddress)();
+        common_txd_callback_set_ = true;
+    }
+
+    VehicleDffGlobalContext(const VehicleDffGlobalContext&) = delete;
+    VehicleDffGlobalContext& operator=(const VehicleDffGlobalContext&) = delete;
+
+    void restoreParserContexts() noexcept
+    {
+        using VoidFunction = void (__cdecl*)();
+        using SetCollisionModelInfoFunction = void (__cdecl*)(void*);
+
+        // Match CFileLoader::LoadClumpFile: restore collision and the common
+        // texture callback immediately after RpClumpStreamRead.
+        if (collision_context_set_)
+        {
+            reinterpret_cast<SetCollisionModelInfoFunction>(CollisionPluginSetModelInfoAddress)(nullptr);
+            collision_context_set_ = false;
+        }
+        if (common_txd_callback_set_)
+        {
+            reinterpret_cast<VoidFunction>(VehicleModelInfoStopCommonTxdCallbackAddress)();
+            common_txd_callback_set_ = false;
+        }
+    }
+
+    ~VehicleDffGlobalContext()
+    {
+        using VoidFunction = void (__cdecl*)();
+        restoreParserContexts();
+
+        // CStreaming keeps this DFF's TXD current until after SetClump returns.
+        if (current_txd_pushed_)
+        {
+            reinterpret_cast<VoidFunction>(TxdStorePopCurrentTxdAddress)();
+        }
+    }
+
+private:
+    bool current_txd_pushed_ = false;
+    bool collision_context_set_ = false;
+    bool common_txd_callback_set_ = false;
+};
+
+class VehicleDffMemoryStream final
+{
+public:
+    explicit VehicleDffMemoryStream(
+        const std::uint8_t* bytes,
+        std::size_t size) noexcept
+    {
+        using OpenFunction = void* (__cdecl*)(
+            std::uint32_t,
+            std::uint32_t,
+            const custom_vehicle::gta_sa::rw::StreamMemoryLayout*);
+
+        memory_.position = 0u;
+        memory_.size = static_cast<std::uint32_t>(size);
+        memory_.memory_block = const_cast<std::uint8_t*>(bytes);
+        stream_ = reinterpret_cast<OpenFunction>(RwStreamOpenAddress)(
+            custom_vehicle::gta_sa::rw::StreamTypeMemory,
+            custom_vehicle::gta_sa::rw::StreamAccessRead,
+            &memory_);
+    }
+
+    VehicleDffMemoryStream(const VehicleDffMemoryStream&) = delete;
+    VehicleDffMemoryStream& operator=(const VehicleDffMemoryStream&) = delete;
+
+    ~VehicleDffMemoryStream()
+    {
+        if (stream_ != nullptr)
+        {
+            (void)close();
+        }
+    }
+
+    void* get() const noexcept { return stream_; }
+
+    bool close() noexcept
+    {
+        if (stream_ == nullptr)
+        {
+            return true;
+        }
+
+        using CloseFunction = std::int32_t (__cdecl*)(void*, void*);
+        const auto stream = stream_;
+        stream_ = nullptr;
+        return reinterpret_cast<CloseFunction>(RwStreamCloseAddress)(stream, nullptr) != 0;
+    }
+
+private:
+    custom_vehicle::gta_sa::rw::StreamMemoryLayout memory_ {};
+    void* stream_ = nullptr;
+};
+} // namespace
+
+extern "C" std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memory(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot,
+    const std::uint8_t* dff_bytes,
+    std::size_t dff_size) noexcept
+{
+    if (custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot
+        || dff_bytes == nullptr
+        || dff_size == 0u
+        || dff_size > MaximumTxdMemoryBytes
+        || dff_size > std::numeric_limits<std::uint32_t>::max()
+        || !isCommittedReadableRange(dff_bytes, dff_size))
+    {
+        return -1;
+    }
+
+    if (!custom_vehicle::gta_sa::rw::hasValidClumpChunkEnvelope(dff_bytes, dff_size))
+    {
+        return 0;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    auto& ownership =
+        AllocatedVehicleModelInfoByThisBackend[customVehicleModelOwnershipIndex(custom_model_id)];
+    if (!ownership.owned
+        || ownership.custom_model_id != custom_model_id
+        || ownership.native_model_slot != native_model_slot
+        || ownership.clone == nullptr
+        || !ownership.source_reference_held
+        || ownership.clump_attached)
+    {
+        return -3;
+    }
+
+    auto* clone = ownership.clone;
+    if (!isCommittedWritableRange(clone, sizeof(*clone)))
+    {
+        return -2;
+    }
+
+    void* current_model_info = nullptr;
+    if (!readModelInfoPointer(native_model_slot, current_model_info, false)
+        || current_model_info != clone)
+    {
+        return -3;
+    }
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout model_snapshot {};
+    std::memcpy(&model_snapshot, clone, sizeof(model_snapshot));
+    if (model_snapshot.clump_model_info.base.renderware_object != 0u
+        || model_snapshot.vehicle_structure != nullptr
+        || model_snapshot.clump_model_info.base.collision_model
+            != ownership.shared_collision_model)
+    {
+        return -3;
+    }
+
+    std::int32_t txd_pool_slot = -1;
+    if (!customModelHasLoadedTxd(custom_model_id, txd_pool_slot))
+    {
+        return 0;
+    }
+
+    // SetClump allocates one CVehicleStructure. Preflight before parsing so an
+    // embedded collision plugin cannot leave a parsed clump waiting for a slot.
+    std::int32_t structure_capacity = 0;
+    std::int32_t structure_free_slots = 0;
+    if (custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+            &structure_capacity, &structure_free_slots) != 1
+        || structure_capacity != static_cast<std::int32_t>(
+            custom_vehicle::gta_sa::VehicleStructurePoolInitialCapacity)
+        || structure_free_slots <= 0)
+    {
+        return 0;
+    }
+
+    // Detach the shared base collision pointer while the GTA collision plugin
+    // parses. If the DFF contains a collision chunk, the plugin installs a
+    // private CColModel on this clone; otherwise we restore the base pointer.
+    clone->clump_model_info.base.collision_model = 0u;
+    clone->clump_model_info.base.flags = static_cast<std::uint16_t>(
+        clone->clump_model_info.base.flags & ~VehicleCollisionOwnershipMask);
+
+    VehicleDffGlobalContext dff_context(txd_pool_slot, clone);
+    VehicleDffMemoryStream stream(dff_bytes, dff_size);
+    if (stream.get() == nullptr)
+    {
+        (void)restoreSharedVehicleCollision(ownership);
+        return -4;
+    }
+
+    using ReadClumpFunction = void* (__cdecl*)(void*);
+    void* clump = reinterpret_cast<ReadClumpFunction>(RpClumpStreamReadAddress)(stream.get());
+    const bool stream_closed = stream.close();
+
+    // Collision/plugin globals are restored now, but current TXD remains pushed
+    // until this function returns after CVehicleModelInfo::SetClump and TXD ref
+    // transfer. This mirrors CStreaming::ConvertBufferToObject + FileLoader.
+    dff_context.restoreParserContexts();
+
+    if (clump == nullptr || !stream_closed)
+    {
+        if (!destroyUnattachedDffClump(ownership, clump))
+        {
+            return -8; // Retain clump/collision ownership for a later unload retry.
+        }
+        if (!restoreSharedVehicleCollision(ownership))
+        {
+            return -5; // Keep the clone and native collision state reserved for cleanup.
+        }
+        return 0;
+    }
+
+    auto& loaded_model_base = clone->clump_model_info.base;
+    if (loaded_model_base.collision_model == 0u)
+    {
+        // DFF contains no embedded collision: this clone continues sharing the
+        // pinned base model's collision resource.
+        if (!restoreSharedVehicleCollision(ownership))
+        {
+            if (!destroyUnattachedDffClump(ownership, clump))
+            {
+                return -8;
+            }
+            return -5;
+        }
+    }
+    else if (loaded_model_base.collision_model != ownership.shared_collision_model)
+    {
+        if (!isCommittedReadableRange(
+                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
+                    loaded_model_base.collision_model)),
+                0x30u)
+            || (loaded_model_base.flags
+                & custom_vehicle::gta_sa::BaseModelInfoIsLodFlag) == 0u)
+        {
+            if (!destroyUnattachedDffClump(ownership, clump))
+            {
+                return -8;
+            }
+            (void)restoreSharedVehicleCollision(ownership);
+            return -5;
+        }
+
+        // CVehicleModelInfo::DeleteRwObject delegates collision teardown only
+        // when this clump ownership bit is set. The DFF plugin's SetColModel
+        // sets bIsLod; we add the separate ownership bit for the private model.
+        loaded_model_base.flags = static_cast<std::uint16_t>(
+            (loaded_model_base.flags
+                & ~(custom_vehicle::gta_sa::BaseModelInfoOwnsCollisionModelFlag
+                    | custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag))
+            | (ownership.shared_collision_flags
+                & custom_vehicle::gta_sa::BaseModelInfoDontWriteZBufferFlag)
+            | custom_vehicle::gta_sa::ClumpModelInfoOwnsLoadedCollisionFlag
+            | custom_vehicle::gta_sa::BaseModelInfoIsLodFlag);
+    }
+
+    // The pool snapshot and SetClump attempt occur in the same game-thread
+    // callback, with no other GTA game code interleaved.
+    using SetClumpFunction = void (__thiscall*)(void*, void*);
+    reinterpret_cast<SetClumpFunction>(VehicleModelInfoSetClumpAddress)(clone, clump);
+    ownership.clump_attached = true;
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout attached_snapshot {};
+    std::memcpy(&attached_snapshot, clone, sizeof(attached_snapshot));
+    if (attached_snapshot.clump_model_info.base.renderware_object
+            != static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(clump))
+        || attached_snapshot.vehicle_structure == nullptr
+        || !isCommittedWritableRange(
+            attached_snapshot.vehicle_structure,
+            sizeof(custom_vehicle::gta_sa::VehicleStructureLayout)))
+    {
+        // The native method may have partially attached the clump; use the GTA
+        // destructor when either ownership field was published.
+        if (attached_snapshot.clump_model_info.base.renderware_object != 0u
+            || attached_snapshot.vehicle_structure != nullptr)
+        {
+            using DeleteRwObjectFunction = void (__thiscall*)(void*);
+            reinterpret_cast<DeleteRwObjectFunction>(VehicleModelInfoDeleteRwObjectAddress)(clone);
+
+            custom_vehicle::gta_sa::VehicleModelInfoLayout after_rollback {};
+            std::memcpy(&after_rollback, clone, sizeof(after_rollback));
+            if (after_rollback.clump_model_info.base.renderware_object != 0u
+                || after_rollback.vehicle_structure != nullptr)
+            {
+                return -6; // Keep clump_attached true so unload can retry.
+            }
+        }
+        else if (!destroyUnattachedDffClump(ownership, clump))
+        {
+            return -8;
+        }
+
+        ownership.clump_attached = false;
+        if (!restoreSharedVehicleCollision(ownership))
+        {
+            return -5;
+        }
+        return -6;
+    }
+
+    // SetClump calls CBaseModelInfo::AddTexDictionaryRef. Transfer the
+    // temporary TXD loader reference only after that model-owned reference
+    // is observable. On failure, unwind the attached clump and keep the loader
+    // reference so the native state remains retryable.
+    if (custom_vehicle_windows_native_release_txd_loader_reference(custom_model_id) != 1)
+    {
+        using DeleteRwObjectFunction = void (__thiscall*)(void*);
+        reinterpret_cast<DeleteRwObjectFunction>(VehicleModelInfoDeleteRwObjectAddress)(clone);
+
+        custom_vehicle::gta_sa::VehicleModelInfoLayout after_rollback {};
+        std::memcpy(&after_rollback, clone, sizeof(after_rollback));
+        if (after_rollback.clump_model_info.base.renderware_object != 0u
+            || after_rollback.vehicle_structure != nullptr)
+        {
+            return -7; // Keep clump_attached true so unload can retry.
+        }
+        ownership.clump_attached = false;
+
+        if (!restoreSharedVehicleCollision(ownership))
+        {
+            return -5;
+        }
+        return -7;
+    }
+
+    ownership.clump_attached = true;
+    return 1;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_unload_vehicle_dff(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept
+{
+    if (custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return -1;
+    }
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    auto& ownership =
+        AllocatedVehicleModelInfoByThisBackend[customVehicleModelOwnershipIndex(custom_model_id)];
+    if (!ownership.owned
+        || ownership.custom_model_id != custom_model_id
+        || ownership.native_model_slot != native_model_slot
+        || ownership.clone == nullptr)
+    {
+        return -3;
+    }
+
+    auto* clone = ownership.clone;
+    if (!isCommittedWritableRange(clone, sizeof(*clone)))
+    {
+        return -2;
+    }
+
+    void* current_model_info = nullptr;
+    if (!readModelInfoPointer(native_model_slot, current_model_info, false)
+        || current_model_info != clone)
+    {
+        return -3;
+    }
+
+    if (!retryUnattachedDffClumpDestroy(ownership))
+    {
+        return -8;
+    }
+
+    if (ownership.clump_attached)
+    {
+        using DeleteRwObjectFunction = void (__thiscall*)(void*);
+        reinterpret_cast<DeleteRwObjectFunction>(VehicleModelInfoDeleteRwObjectAddress)(clone);
+    }
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout after_delete {};
+    std::memcpy(&after_delete, clone, sizeof(after_delete));
+    if (after_delete.clump_model_info.base.renderware_object != 0u
+        || after_delete.vehicle_structure != nullptr)
+    {
+        return 0;
+    }
+
+    if (!restoreSharedVehicleCollision(ownership))
+    {
+        return -5;
+    }
+
+    ownership.clump_attached = false;
     return 1;
 }
 

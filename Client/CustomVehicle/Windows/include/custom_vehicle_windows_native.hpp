@@ -79,6 +79,49 @@ std::int32_t custom_vehicle_windows_native_destroy_vehicle_model_info(
     std::int32_t native_model_slot) noexcept;
 
 /*
+ * Parses one verified RenderWare DFF memory buffer and attaches its clump to
+ * the backend-owned CVehicleModelInfo clone. The custom TXD must be loaded and
+ * its temporary loader reference must still be held. The buffer remains
+ * caller-owned and must remain immutable until this function returns.
+ *
+ * The implementation scopes CTxdStore's current dictionary, the collision
+ * plugin model-info context, and the common-vehicle texture callback around
+ * RpClumpStreamRead. It restores a shared base collision when the DFF has no
+ * collision chunk, and tracks a private collision for DeleteRwObject teardown.
+ * It checks CVehicleStructure pool capacity before parsing/SetClump.
+ *
+ * Returns 1 after clump attachment and successful transfer of the temporary
+ * TXD loader reference; 0 for invalid/incomplete DFF, missing TXD, or no visual
+ * structure capacity; -1 for invalid IDs/buffer, -2 for unsafe profile,
+ * -3 for native ownership mismatch, and other negative values for stream,
+ * collision cleanup, attach, or TXD-reference transfer errors. A negative
+ * result can still leave a reserved clone or cleanup-pending native state;
+ * callers must query/unload/destroy it rather than freeing memory directly.
+ * Must run on the verified Windows x86 GTA game thread.
+ */
+std::int32_t custom_vehicle_windows_native_load_vehicle_dff_from_memory(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot,
+    const std::uint8_t* dff_bytes,
+    std::size_t dff_size) noexcept;
+
+/*
+ * Unloads a successfully attached vehicle clump via CVehicleModelInfo's native
+ * DeleteRwObject path, releases the CVehicleStructure and clump TXD reference,
+ * deletes any private DFF collision model, and restores the pinned shared base
+ * collision pointer. It does not destroy the model-info clone or remove the
+ * custom TXD pool slot; those are separate lifecycle stages.
+ *
+ * Returns 1 after complete/idempotent clump teardown, 0 while native resources
+ * remain or cleanup cannot be proven safe, -1 for invalid IDs, -2 for unsafe
+ * profile, and -3 for ownership mismatch. Must run on the verified Windows x86
+ * GTA game thread.
+ */
+std::int32_t custom_vehicle_windows_native_unload_vehicle_dff(
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept;
+
+/*
  * Read-only preflight for GTA's CVehicleStructure pool initialized by
  * CVehicleModelInfo::SetupCommonData (expected capacity 50).
  *

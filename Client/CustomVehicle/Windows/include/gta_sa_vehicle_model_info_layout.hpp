@@ -68,7 +68,12 @@ struct StreamingInfoLayout
 };
 
 // The fixed 0x20-byte CBaseModelInfo prefix of CVehicleModelInfo.
+// Bit 5 is bDoWeOwnTheColModel; bit 11 is the ClumpModelInfo
+// bOwnsCollisionModel flag that gates collision deletion during DeleteRwObject.
+inline constexpr std::uint16_t BaseModelInfoDontWriteZBufferFlag = 1u << 3;
 inline constexpr std::uint16_t BaseModelInfoOwnsCollisionModelFlag = 1u << 5;
+inline constexpr std::uint16_t BaseModelInfoIsLodFlag = 1u << 7;
+inline constexpr std::uint16_t ClumpModelInfoOwnsLoadedCollisionFlag = 1u << 11;
 
 struct BaseModelInfoLayout
 {
@@ -264,9 +269,12 @@ constexpr bool prepareVehicleModelInfoClone(
     auto& model_base = candidate.clump_model_info.base;
     model_base.reference_count = 0;
     model_base.texture_dictionary_index = txd_pool_slot;
-    // Keep the base collision pointer shared; the runtime must pin the base model until clone teardown.
-    // This clone must not free the base model's collision resource.
-    model_base.flags = static_cast<std::uint16_t>(model_base.flags & ~BaseModelInfoOwnsCollisionModelFlag);
+    // Keep the base collision pointer shared; the runtime pins the base model
+    // until clone teardown. Neither collision-ownership flag may claim that
+    // this clone owns the source model's collision resource.
+    constexpr std::uint16_t shared_collision_mask =
+        BaseModelInfoOwnsCollisionModelFlag | ClumpModelInfoOwnsLoadedCollisionFlag;
+    model_base.flags = static_cast<std::uint16_t>(model_base.flags & ~shared_collision_mask);
     // SetClump adds effects found in the new clump; do not inherit the base model's count.
     model_base.two_d_effect_count = 0;
     model_base.two_d_effect_index = -1;
