@@ -2051,7 +2051,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
     }
     std::uint32_t saved_vehicle_flags = 0u;
     std::memcpy(&saved_vehicle_flags, vehicle_flags_address, sizeof(saved_vehicle_flags));
-    if (!isCommittedReadableRange(upgrade_bytes, UpgradeBytes))
+    if (!isCommittedWritableRange(upgrade_bytes, UpgradeBytes))
     {
         return -2;
     }
