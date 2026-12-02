@@ -100,8 +100,10 @@ CI first compiles and executes
 `tests/host_api_probe_check.cpp` with the host C++ compiler. It covers valid
 ABI v2 structures and fail-closed cases including unsupported versions,
 missing capabilities or function pointers, wrong application/library
-identity, pointer-size mismatches, and malformed SHA-256 values. The
-Android NDK matrix then builds the plugin for AML32 and AML64.
+identity, pointer-size mismatches, and malformed SHA-256 values. These
+host-run tests use a synthetic API table only; they do not open a multiplayer
+library or invoke any host callback. The Android NDK matrix then builds the
+plugin for AML32 and AML64.
 
 ## Next required milestones
 
