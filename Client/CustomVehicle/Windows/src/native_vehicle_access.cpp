@@ -42,6 +42,27 @@ inline constexpr std::uintptr_t RpClumpStreamReadAddress = 0x0074B420u;
 inline constexpr std::uintptr_t RpClumpDestroyAddress = 0x0074A310u;
 inline constexpr std::uintptr_t VehicleModelInfoSetClumpAddress = 0x004C95C0u;
 inline constexpr std::uintptr_t VehicleModelInfoDeleteRwObjectAddress = 0x004C9890u;
+inline constexpr std::uintptr_t VehicleDeleteRwObjectAddress = 0x006D6410u;
+inline constexpr std::uintptr_t VehicleSetModelIndexAddress = 0x006D6A40u;
+inline constexpr std::uintptr_t AutomobileSetModelIndexAddress = 0x006A6590u;
+inline constexpr std::uintptr_t BikeSetModelIndexAddress = 0x006B8970u;
+inline constexpr std::uintptr_t BoatSetModelIndexAddress = 0x006F1140u;
+inline constexpr std::uintptr_t TrainSetModelIndexAddress = 0x006F5530u;
+
+// GTA SA 1.0 US vehicle vftable addresses from gta-reversed. Derived classes
+// inherit one of the four specialised SetModelIndex implementations below.
+inline constexpr std::uintptr_t VehicleVtableAddress = 0x00871E80u;
+inline constexpr std::uintptr_t AutomobileVtableAddress = 0x00871120u;
+inline constexpr std::uintptr_t PlaneVtableAddress = 0x00871948u;
+inline constexpr std::uintptr_t HeliVtableAddress = 0x00871680u;
+inline constexpr std::uintptr_t MonsterTruckVtableAddress = 0x008717D8u;
+inline constexpr std::uintptr_t QuadBikeVtableAddress = 0x00871AE8u;
+inline constexpr std::uintptr_t TrailerVtableAddress = 0x00871C28u;
+inline constexpr std::uintptr_t BikeVtableAddress = 0x00871360u;
+inline constexpr std::uintptr_t BmxVtableAddress = 0x00871528u;
+inline constexpr std::uintptr_t BoatVtableAddress = 0x008721A0u;
+inline constexpr std::uintptr_t TrainVtableAddress = 0x00872370u;
+
 inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -492,7 +513,19 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, VehicleModelInfoSetClumpAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress);
+            *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleDeleteRwObjectAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, VehicleSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, AutomobileSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BikeSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BoatSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TrainSetModelIndexAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1841,6 +1874,159 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     *output_model_id = static_cast<std::int32_t>(snapshot.model_index);
     return 1;
 }
+
+extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t expected_base_model_id,
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept
+{
+    if (gta_vehicle_handle <= 0
+        || expected_base_model_id < 400
+        || expected_base_model_id > 611
+        || custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return -1;
+    }
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    const auto ownership_index = customVehicleModelOwnershipIndex(custom_model_id);
+    auto& ownership = AllocatedVehicleModelInfoByThisBackend[ownership_index];
+    if (!ownership.owned
+        || ownership.custom_model_id != custom_model_id
+        || ownership.native_model_slot != native_model_slot
+        || ownership.base_model_id != expected_base_model_id
+        || ownership.clone == nullptr
+        || !ownership.clump_attached
+        || !isCommittedReadableRange(ownership.clone, sizeof(*ownership.clone)))
+    {
+        return -3;
+    }
+
+    void* published_model_info = nullptr;
+    if (!readModelInfoPointer(native_model_slot, published_model_info, false)
+        || published_model_info != ownership.clone)
+    {
+        return -3;
+    }
+
+    constexpr std::uintptr_t VehiclePoolPointerAddress = 0x00B74494u;
+    const auto* vehicle_pool_pointer = reinterpret_cast<const void*>(VehiclePoolPointerAddress);
+    if (!isCommittedReadableRange(vehicle_pool_pointer, sizeof(void*)))
+    {
+        return -2;
+    }
+
+    VehiclePoolLayout vehicle_pool {};
+    void* vehicle_pool_address = nullptr;
+    std::memcpy(&vehicle_pool_address, vehicle_pool_pointer, sizeof(vehicle_pool_address));
+    if (!isCommittedReadableRange(vehicle_pool_address, sizeof(vehicle_pool)))
+    {
+        return -2;
+    }
+    std::memcpy(&vehicle_pool, vehicle_pool_address, sizeof(vehicle_pool));
+    if (vehicle_pool.capacity < MinimumVehiclePoolCapacity
+        || vehicle_pool.capacity > MaximumVehiclePoolCapacity
+        || !isCommittedReadableRange(vehicle_pool.storage, 1u)
+        || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
+    {
+        return -2;
+    }
+
+    using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
+    const auto get_vehicle = reinterpret_cast<GetVehicleFunction>(CpoolsGetVehicleAddress);
+    void* vehicle = get_vehicle(gta_vehicle_handle);
+    if (!isCommittedReadableRange(vehicle, sizeof(EntityProbeLayout)))
+    {
+        return 0;
+    }
+
+    EntityProbeLayout before {};
+    std::memcpy(&before, vehicle, sizeof(before));
+    if ((before.entity_info & EntityTypeMask) != EntityTypeVehicle)
+    {
+        return 0;
+    }
+    if (before.model_index == static_cast<std::uint16_t>(native_model_slot))
+    {
+        return 2; // Idempotent: this entity already uses the requested native model slot.
+    }
+    if (before.model_index != static_cast<std::uint16_t>(expected_base_model_id))
+    {
+        return 0; // Never replace a vehicle that has changed since the RPC was queued.
+    }
+
+    std::uintptr_t vtable = 0u;
+    if (!isCommittedReadableRange(vehicle, sizeof(vtable)))
+    {
+        return -2;
+    }
+    std::memcpy(&vtable, vehicle, sizeof(vtable));
+    if (!isCommittedReadableRange(reinterpret_cast<const void*>(vtable), sizeof(void*)))
+    {
+        return -2;
+    }
+
+    std::uintptr_t set_model_index_address = 0u;
+    if (vtable == VehicleVtableAddress)
+    {
+        set_model_index_address = VehicleSetModelIndexAddress;
+    }
+    else if (vtable == AutomobileVtableAddress
+        || vtable == PlaneVtableAddress
+        || vtable == HeliVtableAddress
+        || vtable == MonsterTruckVtableAddress
+        || vtable == QuadBikeVtableAddress
+        || vtable == TrailerVtableAddress)
+    {
+        set_model_index_address = AutomobileSetModelIndexAddress;
+    }
+    else if (vtable == BikeVtableAddress || vtable == BmxVtableAddress)
+    {
+        set_model_index_address = BikeSetModelIndexAddress;
+    }
+    else if (vtable == BoatVtableAddress)
+    {
+        set_model_index_address = BoatSetModelIndexAddress;
+    }
+    else if (vtable == TrainVtableAddress)
+    {
+        set_model_index_address = TrainSetModelIndexAddress;
+    }
+    else
+    {
+        return -4; // Unknown or third-party vehicle vtable: do not guess its class.
+    }
+
+    using DeleteRwObjectFunction = void (__thiscall*)(void*);
+    using SetModelIndexFunction = void (__thiscall*)(void*, std::uint32_t);
+    reinterpret_cast<DeleteRwObjectFunction>(VehicleDeleteRwObjectAddress)(vehicle);
+    reinterpret_cast<SetModelIndexFunction>(set_model_index_address)(
+        vehicle,
+        static_cast<std::uint32_t>(native_model_slot));
+
+    EntityProbeLayout after {};
+    std::memcpy(&after, vehicle, sizeof(after));
+    if (after.model_index == static_cast<std::uint16_t>(native_model_slot))
+    {
+        return 1;
+    }
+
+    // Restore the known stock base model if native creation did not publish the
+    // requested model index. The binding lease is released by the Rust caller.
+    reinterpret_cast<SetModelIndexFunction>(set_model_index_address)(
+        vehicle,
+        static_cast<std::uint32_t>(expected_base_model_id));
+    std::memcpy(&after, vehicle, sizeof(after));
+    return after.model_index == static_cast<std::uint16_t>(expected_base_model_id) ? 0 : -5;
+}
+
 
 
 extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
