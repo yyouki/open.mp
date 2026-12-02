@@ -18,6 +18,17 @@ inline constexpr std::size_t VehicleUpgradesOffset = 0x043Au;
 inline constexpr std::size_t VehicleFlagsOffset = 0x042Cu;
 inline constexpr std::size_t VehicleUpgradeCount = 15u;
 
+[[nodiscard]] constexpr std::uint32_t vehiclePoolIndexFromReference(
+    std::int32_t reference) noexcept
+{
+    return static_cast<std::uint32_t>(reference) >> 8u;
+}
+
+[[nodiscard]] constexpr std::uint8_t vehiclePoolStateFromReference(
+    std::int32_t reference) noexcept
+{
+    return static_cast<std::uint8_t>(static_cast<std::uint32_t>(reference) & 0xFFu);
+}
 
 // GTA SA 1.0 US vftable addresses. Derived classes inherit one of the
 // specialised SetModelIndex implementations; unknown vftables are rejected.
