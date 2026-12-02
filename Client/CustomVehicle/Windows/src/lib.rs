@@ -55,6 +55,8 @@ const RPC_CLIENT_SUPPORTS_VEHICLES: u8 = 221;
 const RPC_INIT_GAME: u8 = 139;
 const STREAM_IN_VEHICLE_BITS: usize = 63 * 8;
 const MAX_SAMP_VEHICLE_POOL_SIZE: u16 = 2_000;
+const FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT: i32 = 612;
+const LAST_VEHICLE_MODEL_INFO_SLOT: i32 = 19_999;
 const MIN_CUSTOM_VEHICLE_MODEL_ID: i32 = 30_001;
 const MAX_CUSTOM_VEHICLE_MODEL_ID: i32 = 32_767;
 const NATIVE_TXD_SLOT_RETIRING: i32 = -9;
@@ -3169,7 +3171,10 @@ fn initialize() {
     }
 
     let vehicle_model_backend = unsafe {
-        custom_vehicle_native_vehicle_model_backend_create(612, 19_999)
+        custom_vehicle_native_vehicle_model_backend_create(
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+            LAST_VEHICLE_MODEL_INFO_SLOT,
+        )
     };
     if vehicle_model_backend.is_null() {
         unsafe {
@@ -3503,7 +3508,7 @@ fn vehicle_swap_preflight_allows_binding(
     current_model_id: i32,
     native_model_slot: i32,
 ) -> bool {
-    native_model_slot >= 612
+    native_model_slot >= FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT
         && (preflight_status == 1 || current_model_id == native_model_slot)
 }
 
@@ -5215,14 +5220,22 @@ mod tests {
 
     #[test]
     fn vehicle_binding_requires_preflight_unless_already_using_custom_slot() {
-        assert!(vehicle_swap_preflight_allows_binding(1, 411, 612));
-        assert!(!vehicle_swap_preflight_allows_binding(0, 411, 612));
-        assert!(!vehicle_swap_preflight_allows_binding(-2, 411, 612));
+        assert!(vehicle_swap_preflight_allows_binding(1, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT));
+        assert!(!vehicle_swap_preflight_allows_binding(0, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT));
+        assert!(!vehicle_swap_preflight_allows_binding(-2, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT));
 
         // An already-swapped entity is allowed only for idempotent lease recovery.
-        assert!(vehicle_swap_preflight_allows_binding(0, 612, 612));
-        assert!(vehicle_swap_preflight_allows_binding(-2, 612, 612));
-        assert!(!vehicle_swap_preflight_allows_binding(1, 411, 611));
+        assert!(vehicle_swap_preflight_allows_binding(
+            0,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+        ));
+        assert!(vehicle_swap_preflight_allows_binding(
+            -2,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+        ));
+        assert!(!vehicle_swap_preflight_allows_binding(1, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT - 1));
     }
 
     #[test]
