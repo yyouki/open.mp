@@ -2917,7 +2917,10 @@ unsafe extern "system" fn native_game_tick_callback(
         // Do not acquire a vehicle lease or invoke the mutating setter unless
         // the current game-thread preflight passed. The native setter repeats
         // this check independently so stale diagnostics can never authorize a swap.
-        if preflight_status != 1 {
+        if preflight_status != 1 && native_model_id != native_model_slot {
+            // A vehicle already using this active custom slot needs no mutation;
+            // allow only the idempotent binding-recovery path below. Every actual
+            // base-to-custom swap still requires a successful current preflight.
             let mut discarded = CustomVehicleStreamInVehicleV1::default();
             let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
             context
