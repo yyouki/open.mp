@@ -1,0 +1,127 @@
+#ifndef CUSTOM_VEHICLE_ANDROID_HOST_API_H
+#define CUSTOM_VEHICLE_ANDROID_HOST_API_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION 1u
+#define CUSTOM_VEHICLE_ANDROID_HOST_API_SYMBOL "custom_vehicle_android_get_host_api"
+
+#define CUSTOM_VEHICLE_ANDROID_HOST_CAP_RPC_HOOKS (UINT64_C(1) << 0)
+#define CUSTOM_VEHICLE_ANDROID_HOST_CAP_OUTGOING_RPC (UINT64_C(1) << 1)
+#define CUSTOM_VEHICLE_ANDROID_HOST_CAP_GAME_THREAD_TICK (UINT64_C(1) << 2)
+#define CUSTOM_VEHICLE_ANDROID_HOST_CAP_ASSET_DOWNLOAD (UINT64_C(1) << 3)
+#define CUSTOM_VEHICLE_ANDROID_HOST_CAP_PROFILE_IDENTITY (UINT64_C(1) << 4)
+
+#define CUSTOM_VEHICLE_ANDROID_HOST_REQUIRED_CAPABILITIES \
+    (CUSTOM_VEHICLE_ANDROID_HOST_CAP_RPC_HOOKS | \
+     CUSTOM_VEHICLE_ANDROID_HOST_CAP_OUTGOING_RPC | \
+     CUSTOM_VEHICLE_ANDROID_HOST_CAP_GAME_THREAD_TICK | \
+     CUSTOM_VEHICLE_ANDROID_HOST_CAP_ASSET_DOWNLOAD | \
+     CUSTOM_VEHICLE_ANDROID_HOST_CAP_PROFILE_IDENTITY)
+
+typedef enum custom_vehicle_android_host_status {
+    CUSTOM_VEHICLE_ANDROID_HOST_OK = 0,
+    CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT = -1,
+    CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_ABI = -2,
+    CUSTOM_VEHICLE_ANDROID_HOST_INSUFFICIENT_BUFFER = -3,
+    CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_CLIENT = -4,
+    CUSTOM_VEHICLE_ANDROID_HOST_RESOURCE_LIMIT = -5,
+    CUSTOM_VEHICLE_ANDROID_HOST_SHUTTING_DOWN = -6,
+    CUSTOM_VEHICLE_ANDROID_HOST_BUSY = -7
+} custom_vehicle_android_host_status;
+
+typedef enum custom_vehicle_android_rpc_action {
+    CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH = 0,
+    CUSTOM_VEHICLE_ANDROID_RPC_CONSUME = 1
+} custom_vehicle_android_rpc_action;
+
+typedef enum custom_vehicle_android_download_status {
+    CUSTOM_VEHICLE_ANDROID_DOWNLOAD_OK = 0,
+    CUSTOM_VEHICLE_ANDROID_DOWNLOAD_FAILED = 1,
+    CUSTOM_VEHICLE_ANDROID_DOWNLOAD_CANCELLED = 2
+} custom_vehicle_android_download_status;
+
+typedef struct custom_vehicle_android_client_identity {
+    uint32_t struct_size;
+    uint32_t pointer_size;
+    char application_id[64];
+    char client_version[32];
+    char game_build_id[64];
+    char game_library_name[32];
+} custom_vehicle_android_client_identity;
+
+/*
+ * Incoming RPCs may run on a network thread; payload memory is borrowed.
+ * Return PASS_THROUGH to continue the original handler chain, or CONSUME to
+ * prevent the stock handler from receiving this extension RPC.
+ */
+typedef int32_t (*custom_vehicle_android_rpc_handler)(
+    void* user_data, uint8_t rpc_id, const uint8_t* payload, size_t payload_size);
+
+/* Called once per frame/tick by the verified game thread. */
+typedef void (*custom_vehicle_android_game_thread_callback)(void* user_data);
+
+/* Download completion runs on a worker thread; data is borrowed until return. */
+typedef void (*custom_vehicle_android_download_callback)(
+    void* user_data, int32_t status, const uint8_t* data, size_t data_size);
+
+typedef struct custom_vehicle_android_host_api {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint64_t capabilities;
+    void* host_context;
+    custom_vehicle_android_client_identity identity;
+
+    /* All host functions return HOST_OK (0) or a negative host status. */
+    int32_t (*register_rpc_handler)(
+        void* host_context, uint8_t rpc_id,
+        custom_vehicle_android_rpc_handler callback, void* user_data,
+        uint64_t* registration_handle);
+    /* After unregister returns HOST_OK, no callback for that handle may run. */
+    int32_t (*unregister_rpc_handler)(void* host_context, uint64_t registration_handle);
+
+    int32_t (*queue_outgoing_rpc)(
+        void* host_context, uint8_t rpc_id,
+        const uint8_t* payload, size_t payload_size);
+
+    int32_t (*register_game_thread_callback)(
+        void* host_context, custom_vehicle_android_game_thread_callback callback,
+        void* user_data, uint64_t* registration_handle);
+    /* After unregister returns HOST_OK, no future tick may call that handle. */
+    int32_t (*unregister_game_thread_callback)(void* host_context, uint64_t registration_handle);
+
+    int32_t (*begin_asset_download)(
+        void* host_context, const char* url, uint32_t asset_type,
+        uint64_t expected_size, uint32_t expected_crc32,
+        custom_vehicle_android_download_callback callback, void* user_data,
+        uint64_t* download_handle);
+    /* Accepted cancellation completes once with DOWNLOAD_CANCELLED. */
+    int32_t (*cancel_asset_download)(void* host_context, uint64_t download_handle);
+} custom_vehicle_android_host_api;
+
+/*
+ * The multiplayer host must export this C symbol with default visibility,
+ * reject unsupported versions/undersized structures, and report bytes initialized.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define CUSTOM_VEHICLE_ANDROID_HOST_EXPORT __attribute__((visibility("default")))
+#else
+#define CUSTOM_VEHICLE_ANDROID_HOST_EXPORT
+#endif
+
+CUSTOM_VEHICLE_ANDROID_HOST_EXPORT int32_t
+custom_vehicle_android_get_host_api(
+    uint32_t requested_abi_version,
+    uint32_t caller_struct_size,
+    custom_vehicle_android_host_api* out_api);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* CUSTOM_VEHICLE_ANDROID_HOST_API_H */
