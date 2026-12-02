@@ -1975,8 +1975,17 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
 
     constexpr auto UpgradeBytes =
         custom_vehicle::gta_sa::vehicle::VehicleUpgradeCount * sizeof(std::int16_t);
-    auto* upgrade_bytes = static_cast<std::uint8_t*>(vehicle)
+    auto* vehicle_bytes = static_cast<std::uint8_t*>(vehicle);
+    auto* upgrade_bytes = vehicle_bytes
         + custom_vehicle::gta_sa::vehicle::VehicleUpgradesOffset;
+    auto* vehicle_flags_address = vehicle_bytes
+        + custom_vehicle::gta_sa::vehicle::VehicleFlagsOffset;
+    if (!isCommittedReadableRange(vehicle_flags_address, sizeof(std::uint32_t)))
+    {
+        return -2;
+    }
+    std::uint32_t saved_vehicle_flags = 0u;
+    std::memcpy(&saved_vehicle_flags, vehicle_flags_address, sizeof(saved_vehicle_flags));
     if (!isCommittedReadableRange(upgrade_bytes, UpgradeBytes))
     {
         return -2;
@@ -2055,6 +2064,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
 
     delete_rw_object(vehicle);
     set_model_index(vehicle, static_cast<std::uint32_t>(native_model_slot));
+    std::memcpy(vehicle_flags_address, &saved_vehicle_flags, sizeof(saved_vehicle_flags));
 
     EntityProbeLayout after {};
     std::memcpy(&after, vehicle, sizeof(after));
@@ -2068,6 +2078,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
     // vehicle's upgrades. Restore the stock model, upgrades, and remap together.
     delete_rw_object(vehicle);
     set_model_index(vehicle, static_cast<std::uint32_t>(expected_base_model_id));
+    std::memcpy(vehicle_flags_address, &saved_vehicle_flags, sizeof(saved_vehicle_flags));
     std::memcpy(&after, vehicle, sizeof(after));
     if (after.model_index != static_cast<std::uint16_t>(expected_base_model_id)
         || !restore_vehicle_appearance())
