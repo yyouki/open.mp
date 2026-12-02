@@ -123,7 +123,6 @@ type NativeModelSlotVacancyCallback =
     unsafe extern "C" fn(user_data: *mut c_void, native_model_slot: i32) -> i32;
 type NativeModelCreateCallback = unsafe extern "C" fn(
     user_data: *mut c_void,
-    native_model_slot: i32,
     model: *const CustomVehicleModelRequestV1,
 ) -> i32;
 type NativeModelLoadCallback = unsafe extern "C" fn(
@@ -2875,12 +2874,10 @@ unsafe extern "system" fn native_game_tick_callback(
                     .find(|bound| bound.vehicle_id == request.vehicle_id)
                 {
                     bound.gta_vehicle_handle = handle;
-                    bound.native_model_slot = native_model_slot;
                 } else {
                     bound_ids.push(BoundVehicleRecord {
                         vehicle_id: request.vehicle_id,
                         gta_vehicle_handle: handle,
-                        native_model_slot,
                     });
                 }
             }
