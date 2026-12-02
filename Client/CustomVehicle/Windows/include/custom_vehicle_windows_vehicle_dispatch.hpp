@@ -10,6 +10,12 @@ inline constexpr std::uintptr_t AutomobileSetModelIndexAddress = 0x006A6590u;
 inline constexpr std::uintptr_t BikeSetModelIndexAddress = 0x006B8970u;
 inline constexpr std::uintptr_t BoatSetModelIndexAddress = 0x006F1140u;
 inline constexpr std::uintptr_t TrainSetModelIndexAddress = 0x006F5530u;
+inline constexpr std::uintptr_t VehicleGetRemapIndexAddress = 0x006D0B70u;
+inline constexpr std::uintptr_t VehicleSetRemapAddress = 0x006D0C00u;
+inline constexpr std::uintptr_t VehicleAddUpgradeAddress = 0x006E3290u;
+inline constexpr std::size_t VehicleUpgradesOffset = 0x043Au;
+inline constexpr std::size_t VehicleUpgradeCount = 15u;
+
 
 // GTA SA 1.0 US vftable addresses. Derived classes inherit one of the
 // specialised SetModelIndex implementations; unknown vftables are rejected.
