@@ -28,11 +28,13 @@ it accepts only the exact 32-bit GTA SA 1.0 US executable with SHA-256
 and image base `0x00400000`. The six network-hook profiles below do not expand
 that native executable profile. When the exact GTA profile is available, the ASI
 also registers a profile-gated game-thread callback through the pinned
-`modkit-sdk` service. The callback performs read-only vehicle checks and processes
-at most one explicitly queued TXD registry operation per tick. If the native GTA
-profile/service is unavailable, the network/download adapter remains enabled
-while the game-thread callback stays disabled. Other GTA executables, 64-bit variants, Android, and other operating
-systems do not have a native renderer implementation here. For R2 and R4-2, connection negotiation starts
+`modkit-sdk` service. The callback processes native TXD/DFF lifecycle work,
+validates queued SA-MP vehicle handles, applies one class-specific custom-model
+swap when its model is active, and releases vehicle leases only after the old
+entity no longer references its custom slot. If the native GTA profile/service
+is unavailable, the network/download adapter remains enabled while native
+loading and swapping stay disabled. Other GTA executables, 64-bit variants,
+Android, and other operating systems do not have a native renderer implementation here. For R2 and R4-2, connection negotiation starts
 when incoming RPC 139 (InitGame) is observed and stops on SA-MP RakNet disconnect or
 connection-failure packets. Since those profiles expose networking hooks but no
 verified native game-state reader, load the plugin before joining a server; if it is
@@ -69,19 +71,19 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   model-loader milestone.
 - Registers an optional game-thread callback through the pinned `modkit-sdk`
   service when the exact GTA SA 1.0 US native profile is available. The callback
-  validates the host-issued scope, records a tick counter, samples the pending
-  vehicle queue length, and processes at most one explicitly queued TXD registry
-  operation. Native pool writes remain restricted to the pinned Windows x86 helpers.
-- Peeks (copies, never pops) the oldest pending RPC 164 record, maps its SA-MP
-  vehicle ID through `SampPoolService::vehicle_handle`, and verifies the returned
-  GTA handle with `GtaSaService::entity_exists` in the callback-scoped context.
-  After that check, a separately compiled Windows x86 helper calls the pinned
-  GTA `CPools::GetVehicle(handle)` entry (`0x54FFF0`) to read the current
-  `CEntity::m_nModelIndex` at offset `0x22`; it also verifies the entity type
-  field at offset `0x36`. The helper never returns or stores a GTA pointer.
-  `PendingVehicleBaseExistsOnGameThread` is true only when the live model ID
-  still equals the queued compatible base model ID. This is a read-only probe;
-  it does not perform a custom-model swap.
+  validates the host-issued scope, processes TXD/DFF lifecycle operations, and
+  performs bounded stream-in/stream-out binding work. Native pool and entity
+  writes remain restricted to the pinned Windows x86 helpers.
+- Peeks the oldest pending RPC 164 record on the verified game thread, maps
+  its SA-MP vehicle ID through `SampPoolService::vehicle_handle`, and validates
+  the GTA entity with `GtaSaService::entity_exists`. A guarded Windows x86
+  helper resolves the entity through `CPools::GetVehicle`, verifies its pool
+  type and model ID, checks the custom model-info ownership ledger, and dispatches
+  the matching GTA `SetModelIndex` implementation. The whitelist covers
+  `CVehicle`, `CAutomobile` and its known derived vtables, `CBike`/`CBmx`,
+  `CBoat`, and `CTrain`; unknown or third-party vtables fail closed.
+  Before replacing the RW object, it snapshots and restores the vehicle's
+  installed upgrades and remap. It never returns or stores a GTA pointer.
 - Exposes `CustomVehicleWindows_PendingVehicleBaseExistsOnGameThread`,
   `CustomVehicleWindows_PendingVehicleIdOnGameThread`,
   `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`, and
@@ -105,8 +107,10 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   custom stream-in records that cannot be queued are blocked instead of being
   passed to the native handler with an out-of-range model index.
 - Cancels a queued-but-not-yet-popped stream-in record when matching vehicle
-  removal RPC 165 arrives. Pending records are also cleared when the multiplayer
-  session ends or the adapter shuts down.
+  removal RPC 165 arrives. For already-swapped vehicles, the removal event is
+  deferred until the entity no longer uses its leased native model slot; only
+  then is the exact generation binding released. Pending records are cleared
+  when the multiplayer session ends or the adapter shuts down.
 - Exposes `CustomVehicleWindows_PendingVehicleCount`,
   `CustomVehicleWindows_PopPendingVehicle`, and
   `CustomVehicleWindows_CancelPendingVehicle`. The pop export copies one
@@ -120,9 +124,9 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   for stock or invalid packets.
 - Exposes `CustomVehicleWindows_IsModelReady` to recheck that the registered
   model's DFF and TXD are locally verified and server-acknowledged before native
-  loading. The current network integration creates a valid base vehicle and
-  queues its custom record; it does not yet register a GTA model-info object,
-  attach a RenderWare clump, or swap the spawned vehicle to the custom model.
+  loading. The game-thread lifecycle registers the model-info clone, loads its
+  TXD/DFF, attaches the clump, and then applies the custom native model slot to
+  the queued vehicle. Actual GTA runtime behaviour remains unverified.
 - Starts RPC 221 after the server's InitGame RPC (139). R1/R3-1/R5-1/DL R1
   additionally wait for verified game state 14 and can detect an already-active
   connection when loaded late. R2/R4-2 rely on packet/RPC lifecycle events because
@@ -158,9 +162,10 @@ The build script rejects an embedded host that is not a 32-bit x86 PE DLL.
 The dedicated GitHub Actions workflow builds the same x86 artifact and uploads
 `custom-vehicle-windows-x86-asi.zip`. Download the artifact from the successful
 workflow run, extract `custom_vehicle_windows.asi`, and follow the install steps
-above. The artifact includes the network/download adapter and the guarded
-read-only GTA vehicle model-ID probe. It does not register custom model-info,
-load DFF/TXD into RenderWare, attach vehicle clumps, or swap spawned vehicles.
+above. The artifact includes the network/download adapter, guarded native TXD/DFF
+lifecycle, vehicle-model registration, and class-specific stream-in model swap
+path. These native operations remain limited to the exact GTA SA 1.0 US x86
+profile and still require controlled in-game validation.
 
 ## Install
 
