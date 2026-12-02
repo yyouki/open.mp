@@ -67,10 +67,13 @@ fingerprints are verified, the AML plugin remains diagnostics-only.
 ## APK fingerprint auditor
 
 `tools/audit_android_apk.py` reads APK and split-APK files directly as ZIP
-archives. It reports SHA-256 hashes and file sizes for packaged
-`libGTASA.so` and `libsamp.so`, and checks that each ELF class, machine type,
-and endianness match its declared Android ABI directory. It also detects
-conflicting copies of the same library across supplied split APKs.
+archives. It parses each binary `AndroidManifest.xml` and reports the
+application ID, version name, version code, and split name. Package and
+version metadata are cross-checked across the base APK and every supplied
+split APK. It also reports SHA-256 hashes and file sizes for packaged
+`libGTASA.so` and `libsamp.so`, checks ELF class, machine type, and
+endianness against each Android ABI directory, and detects conflicting
+library copies across split APKs. The JSON report uses schema version 2.
 
 Run it from the repository root, passing every APK that forms one installed
 client package:
@@ -83,17 +86,18 @@ python3 Client/CustomVehicle/Android/AML/tools/audit_android_apk.py \
 ```
 
 The report is local evidence for later review. It does not extract, execute,
-or modify APK contents, and it does not read the application ID from
-`AndroidManifest.xml`. Record the package/application ID and client version
-separately from trusted package metadata or the client source. A matching ELF
-ABI and a SHA-256 hash do not prove that native offsets, object layouts,
+or modify APK contents. Manifest fields are package-supplied metadata, not
+publisher authentication: this tool does not verify APK signing certificates
+or prove that a package was published by a particular developer. A matching
+ELF ABI and a SHA-256 hash do not prove that native offsets, object layouts,
 RenderWare behavior, or multiplayer integration are compatible. Do not add a
 hash to the runtime allowlist solely because the audit command succeeds.
 Do not commit or upload proprietary APK files to this repository.
 
-CI runs the synthetic APK/ELF unit tests and the host ABI tests before building
-the AML plugin. The fixtures are generated in temporary directories; CI does
-not need real game APKs.
+CI runs synthetic binary-manifest, split-identity, APK/ELF fingerprint, and
+host ABI tests before building the AML plugin. Fixtures are generated in
+temporary directories; CI does not need real game APKs. The tests exercise
+the binary XML parser without using any proprietary manifest or library.
 
 ## Build locally
 
