@@ -1,3 +1,4 @@
+#include <custom_vehicle_windows_vehicle_dispatch.hpp>
 #include <gta_sa_vehicle_model_info_layout.hpp>
 
 // This translation unit makes CMake compile the GTA x86 model-info and
@@ -218,6 +219,39 @@ constexpr bool rejectsWrongVtable() noexcept
 }
 static_assert(rejectsInvalidTxdSlot());
 static_assert(rejectsWrongVtable());
+} // namespace
+
+namespace
+{
+using custom_vehicle::gta_sa::vehicle::resolveSetModelIndexFunction;
+using custom_vehicle::gta_sa::vehicle::vehiclePoolIndexFromReference;
+using custom_vehicle::gta_sa::vehicle::vehiclePoolStateFromReference;
+
+static_assert(vehiclePoolIndexFromReference(0x00012345) == 0x123u);
+static_assert(vehiclePoolStateFromReference(0x00012345) == 0x45u);
+using namespace custom_vehicle::gta_sa::vehicle;
+
+static_assert(VehicleSetModelIndexVtableSlot == 5u);
+static_assert(VehicleDeleteRwObjectVtableSlot == 8u);
+static_assert(resolveSetModelIndexFunction(VehicleVtableAddress) == 0u);
+static_assert(resolveSetModelIndexFunction(AutomobileVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(PlaneVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(HeliVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(MonsterTruckVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(QuadBikeVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(TrailerVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(BikeVtableAddress) == BikeSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(BmxVtableAddress) == BikeSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(BoatVtableAddress) == BoatSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(TrainVtableAddress) == TrainSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(0x12345678u) == 0u);
+static_assert(VehicleDeleteRwObjectAddress == 0x006D6410u);
+static_assert(VehicleGetRemapIndexAddress == 0x006D0B70u);
+static_assert(VehicleSetRemapAddress == 0x006D0C00u);
+static_assert(VehicleAddUpgradeAddress == 0x006E3290u);
+static_assert(VehicleUpgradesOffset == 0x043Au);
+static_assert(VehicleFlagsOffset == 0x042Cu);
+static_assert(VehicleUpgradeCount == 15u);
 } // namespace
 
 void custom_vehicle_native_vehicle_layout_compile_check() {}
