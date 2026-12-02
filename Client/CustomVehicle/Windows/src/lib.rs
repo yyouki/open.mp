@@ -2870,8 +2870,18 @@ unsafe extern "system" fn native_game_tick_callback(
                     .bound_vehicle_ids
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if !bound_ids.contains(&request.vehicle_id) {
-                    bound_ids.push(request.vehicle_id);
+                if let Some(bound) = bound_ids
+                    .iter_mut()
+                    .find(|bound| bound.vehicle_id == request.vehicle_id)
+                {
+                    bound.gta_vehicle_handle = handle;
+                    bound.native_model_slot = native_model_slot;
+                } else {
+                    bound_ids.push(BoundVehicleRecord {
+                        vehicle_id: request.vehicle_id,
+                        gta_vehicle_handle: handle,
+                        native_model_slot,
+                    });
                 }
             }
             let mut popped = CustomVehicleStreamInVehicleV1::default();
@@ -2902,7 +2912,7 @@ unsafe extern "system" fn native_game_tick_callback(
                     .bound_vehicle_ids
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .retain(|vehicle_id| *vehicle_id != request.vehicle_id);
+                    .retain(|bound| bound.vehicle_id != request.vehicle_id);
             }
             if swap_status == 0 || swap_status == -4 || swap_status == -3 || swap_status == -2 {
                 let mut discarded = CustomVehicleStreamInVehicleV1::default();
@@ -2916,8 +2926,18 @@ unsafe extern "system" fn native_game_tick_callback(
                     .bound_vehicle_ids
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if !bound_ids.contains(&request.vehicle_id) {
-                    bound_ids.push(request.vehicle_id);
+                if let Some(bound) = bound_ids
+                    .iter_mut()
+                    .find(|bound| bound.vehicle_id == request.vehicle_id)
+                {
+                    bound.gta_vehicle_handle = handle;
+                    bound.native_model_slot = native_model_slot;
+                } else {
+                    bound_ids.push(BoundVehicleRecord {
+                        vehicle_id: request.vehicle_id,
+                        gta_vehicle_handle: handle,
+                        native_model_slot,
+                    });
                 }
             }
             let mut discarded = CustomVehicleStreamInVehicleV1::default();
