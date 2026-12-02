@@ -462,9 +462,11 @@ Source references for this confirmed load path:
 
 The corresponding TXD chunk is `0x16`. The MTA reference
 [`CRenderWareSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CRenderWareSA.cpp)
-shows the buffer-backed TXD and DFF stream path. The project must implement
-buffer ownership so the memory remains valid until the synchronous RW stream
-reader returns.
+shows the buffer-backed TXD and DFF stream path. This project retains verified
+asset bytes in bounded, connection-generation-tagged Rust queues. The caller
+keeps each immutable buffer alive until the synchronous RW stream is closed;
+shared DFF/TXD buffers are released only after their dependent model operations
+finish or their failure/teardown paths complete.
 
 ### Pinned RenderWare memory-stream entry points
 
