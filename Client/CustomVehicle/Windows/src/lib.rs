@@ -1127,19 +1127,17 @@ unsafe extern "C" fn native_model_create_callback(
             return 0;
         }
 
-        // This callback ABI carries only the model record; resolve its native
-        // slot through the registry instead of extending the C callback.
-        let registry = context.txd_slot_registry.load(Ordering::Acquire);
-        if registry.is_null() {
+        // The callback ABI carries only the model record; resolve its model-info
+        // table slot from the native vehicle-model backend's ownership registry.
+        let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+        if backend.is_null() {
             return 0;
         }
         let mut native_model_slot = -1;
-        let mut txd_resource_id = -1;
-        if custom_vehicle_native_txd_slot_registry_find(
-            registry,
+        if custom_vehicle_native_vehicle_model_backend_find(
+            backend,
             request.new_id,
             &mut native_model_slot,
-            &mut txd_resource_id,
         ) != 1
         {
             return 0;
