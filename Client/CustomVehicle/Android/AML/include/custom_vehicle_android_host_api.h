@@ -130,7 +130,7 @@ typedef int32_t (*custom_vehicle_android_get_host_api_fn)(
 /*
  * The multiplayer host must export this C symbol with default visibility,
  * support caller_struct_size, and set out_api.struct_size to the number of
- * initialized bytes. Version 1 requires the complete structure above.
+ * initialized bytes. ABI v2 requires the complete structure above.
  */
 #if defined(__GNUC__) || defined(__clang__)
 #define CUSTOM_VEHICLE_ANDROID_HOST_EXPORT __attribute__((visibility("default")))
