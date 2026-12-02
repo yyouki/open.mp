@@ -1,8 +1,9 @@
-//! Windows x86 SA-MP network/download adapter.
+//! Windows x86 SA-MP network/download and native vehicle adapter.
 //!
-//! Native vehicle model registration, clump attachment, and vehicle swapping remain
-//! disabled. Verified TXD downloads are retained and parsed by the guarded GTA SA
-//! 1.0 US x86 loader on the verified game thread; DFF parsing/rendering is separate.
+//! The guarded GTA SA 1.0 US x86 game-thread path registers vehicle model-info,
+//! loads verified TXD/DFF assets, attaches clumps, and applies class-specific
+//! model swaps to queued vehicles. Runtime rendering/collision behaviour still
+//! requires validation inside the actual game process.
 
 #[cfg(not(all(windows, target_arch = "x86")))]
 compile_error!("custom-vehicle-windows supports only 32-bit Windows x86 targets");
@@ -53,6 +54,7 @@ const RPC_WORLD_VEHICLE_REMOVE: u8 = 165;
 const RPC_CLIENT_SUPPORTS_VEHICLES: u8 = 221;
 const RPC_INIT_GAME: u8 = 139;
 const STREAM_IN_VEHICLE_BITS: usize = 63 * 8;
+const MAX_SAMP_VEHICLE_POOL_SIZE: u16 = 2_000;
 const MIN_CUSTOM_VEHICLE_MODEL_ID: i32 = 30_001;
 const MAX_CUSTOM_VEHICLE_MODEL_ID: i32 = 32_767;
 const NATIVE_TXD_SLOT_RETIRING: i32 = -9;
@@ -72,6 +74,24 @@ const MAX_PENDING_TXD_LOADS: usize = 4;
 const MAX_PENDING_TXD_LOAD_BYTES: usize = MAX_ASSET_BYTES;
 const ASSET_TYPE_DFF: u8 = 1;
 const ASSET_TYPE_TXD: u8 = 2;
+
+const NATIVE_MODEL_STAGE_MODEL_INFO_CREATED: u8 = 1;
+
+const NATIVE_ASSET_LOAD_FAILED: i32 = 0;
+const NATIVE_ASSET_LOAD_PENDING: i32 = 1;
+const NATIVE_ASSET_LOAD_READY: i32 = 2;
+const NATIVE_ATTACH_FAILED: i32 = 0;
+const NATIVE_ATTACH_READY: i32 = 1;
+const NATIVE_ATTACH_PENDING: i32 = 2;
+
+const NATIVE_MODEL_BACKEND_RELEASED: i32 = 4;
+const NATIVE_MODEL_BACKEND_NOT_FOUND: i32 = 0;
+const NATIVE_MODEL_BACKEND_INVALID_REQUEST: i32 = -1;
+const NATIVE_MODEL_BACKEND_REPLACEMENT_REQUIRED: i32 = -5;
+const NATIVE_MODEL_BACKEND_RETIRING: i32 = -4;
+const NATIVE_MODEL_BACKEND_IN_USE: i32 = -9;
+const NATIVE_MODEL_BACKEND_CLEANUP_PENDING: i32 = -10;
+
 const DOWNLOAD_ATTEMPTS: usize = 3;
 const RETRY_DELAYS: [Duration; DOWNLOAD_ATTEMPTS] = [
     Duration::from_millis(500),
@@ -92,6 +112,47 @@ struct CustomVehiclePendingVehicleQueue {
 #[repr(C)]
 struct CustomVehicleNativeTxdSlotRegistry {
     _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CustomVehicleNativeVehicleModelBackend {
+    _private: [u8; 0],
+}
+
+type NativeModelSlotVacancyCallback =
+    unsafe extern "C" fn(user_data: *mut c_void, native_model_slot: i32) -> i32;
+type NativeModelCreateCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32;
+type NativeModelLoadCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32;
+type NativeModelAttachCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32;
+type NativeModelDestroyCallback = unsafe extern "C" fn(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+    completed_stage: u8,
+) -> i32;
+
+#[repr(C)]
+struct CustomVehicleNativeVehicleModelCallbacksV1 {
+    struct_size: u32,
+    abi_version: u32,
+    user_data: *mut c_void,
+    is_slot_vacant: Option<NativeModelSlotVacancyCallback>,
+    create_model_info: Option<NativeModelCreateCallback>,
+    request_or_poll_vehicle_assets: Option<NativeModelLoadCallback>,
+    attach_vehicle_clump: Option<NativeModelAttachCallback>,
+    destroy_model: Option<NativeModelDestroyCallback>,
 }
 
 type NativeTxdSlotAllocateCallback =
@@ -174,6 +235,22 @@ pub struct CustomVehicleStreamInVehicleV1 {
     pub body_colour2: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CustomVehicleVehicleModelBindingV1 {
+    vehicle_id: u16,
+    reserved: u16,
+    custom_model_id: i32,
+    native_model_slot: i32,
+    reserved2: u32,
+    generation: u64,
+}
+
+// Keep this ABI in lock-step with custom_vehicle_vehicle_model_binding_v1 in bridge.h.
+const _: [(); 24] = [(); std::mem::size_of::<CustomVehicleVehicleModelBindingV1>()];
+const _: [(); 4] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, custom_model_id)];
+const _: [(); 16] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, generation)];
+
 // Keep this ABI in lock-step with custom_vehicle_stream_in_vehicle_v1 in bridge.h.
 const _: [(); 76] = [(); std::mem::size_of::<CustomVehicleStreamInVehicleV1>()];
 const _: [(); 12] = [(); std::mem::offset_of!(CustomVehicleStreamInVehicleV1, position)];
@@ -231,7 +308,48 @@ unsafe extern "C" {
         gta_vehicle_handle: i32,
         output_model_id: *mut i32,
     ) -> i32;
+    fn custom_vehicle_windows_native_preflight_vehicle_model_swap(
+        gta_vehicle_handle: i32,
+        expected_base_model_id: i32,
+        custom_model_id: i32,
+        native_model_slot: i32,
+        output_entity_vtable: *mut u32,
+        output_set_model_index_address: *mut u32,
+        output_delete_rw_object_address: *mut u32,
+        output_vehicle_type: *mut i32,
+        output_dispatch_family: *mut u8,
+    ) -> i32;
+    fn custom_vehicle_windows_native_set_vehicle_model_index(
+        gta_vehicle_handle: i32,
+        expected_base_model_id: i32,
+        custom_model_id: i32,
+        native_model_slot: i32,
+    ) -> i32;
     fn custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot: i32) -> i32;
+    fn custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot: i32) -> i32;
+    fn custom_vehicle_windows_native_create_vehicle_model_info(
+        custom_model_id: i32,
+        native_model_slot: i32,
+        base_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_destroy_vehicle_model_info(
+        custom_model_id: i32,
+        native_model_slot: i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+        output_capacity: *mut i32,
+        output_free_slots: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_load_vehicle_dff_from_memory(
+        custom_model_id: i32,
+        native_model_slot: i32,
+        dff_bytes: *const u8,
+        dff_size: usize,
+    ) -> i32;
+    fn custom_vehicle_windows_native_unload_vehicle_dff(
+        custom_model_id: i32,
+        native_model_slot: i32,
+    ) -> i32;
 
     fn custom_vehicle_windows_native_allocate_txd_slot(
         custom_model_id: i32,
@@ -244,6 +362,53 @@ unsafe extern "C" {
         txd_size: usize,
     ) -> i32;
     fn custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id: i32) -> i32;
+    fn custom_vehicle_windows_native_finalize_released_txd_slot(custom_model_id: i32) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_create(
+        first_slot: i32,
+        last_slot: i32,
+    ) -> *mut CustomVehicleNativeVehicleModelBackend;
+    fn custom_vehicle_native_vehicle_model_backend_destroy(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_size(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+    ) -> usize;
+    fn custom_vehicle_native_vehicle_model_backend_activate(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        model: *const CustomVehicleModelRequestV1,
+        assets_ready: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+        native_model_slot: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_retire(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        callbacks: *const CustomVehicleNativeVehicleModelCallbacksV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_find(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+        native_model_slot: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_is_active(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        custom_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_bind_vehicle(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        custom_model_id: i32,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        binding: *const CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
 
     fn custom_vehicle_native_txd_slot_registry_create(
         first_slot: i32,
@@ -319,6 +484,7 @@ struct DownloadJob {
     asset_type: u8,
     checksum: u32,
     expected_size: u32,
+    connection_generation: u32,
     url: String,
 }
 
@@ -573,41 +739,300 @@ impl TxdLoadQueueState {
         self.queue_cleanup(request.custom_model_id, request.native_teardown_complete);
     }
 
-    fn schedule_loaded_model_cleanup(&mut self) {
-        let loaded = std::mem::take(&mut self.loaded_models);
-        for model_id in loaded {
-            self.queue_cleanup(model_id, false);
-        }
-    }
-
-    fn clear_waiting(&mut self) {
+    fn clear_waiting_for_lifecycle(&mut self) {
         let waiting_bytes = self
             .requests
             .iter()
             .map(|request| request.bytes.len())
             .sum::<usize>();
-        let partially_loaded_models = self
+        let mut partial_ids = self
             .requests
             .iter()
             .flat_map(|request| request.loaded_model_ids.iter().copied())
             .collect::<Vec<_>>();
 
+        // Include fully loaded models too. Disconnect can race between TXD
+        // completion and the lifecycle tick that registers the manifest ID.
+        // Preserve partial-transfer cleanup order, then append resident models;
+        // queue_cleanup deduplicates IDs already present in both collections.
+        partial_ids.extend(self.loaded_models.iter().copied());
+
         self.requests.clear();
         self.buffered_bytes = self.buffered_bytes.saturating_sub(waiting_bytes);
+        self.loaded_models.clear();
 
-        // A requeued request may already own native TXDs for earlier model IDs
-        // even though the shared transfer has not reached its final ACK yet.
-        // Preserve those IDs for game-thread teardown before dropping the request.
-        for model_id in partially_loaded_models {
+        // The native model lifecycle retirement callback owns all manifest
+        // models. Keep any unresolved partial cleanup records from earlier
+        // parser failures, but do not queue the same model twice here.
+        for model_id in partial_ids {
             self.queue_cleanup(model_id, false);
         }
-        self.schedule_loaded_model_cleanup();
     }
+
+}
+
+struct PendingDffAsset {
+    checksum: u32,
+    expected_size: u32,
+    connection_generation: u32,
+    bytes: Arc<Vec<u8>>,
+    model_ids: Vec<i32>,
+    attached_model_ids: Vec<i32>,
+}
+
+#[derive(Default)]
+struct DffLoadQueueState {
+    assets: VecDeque<PendingDffAsset>,
+    buffered_bytes: usize,
+    failed_model_ids: Vec<i32>,
+}
+
+impl DffLoadQueueState {
+    #[cfg(test)]
+    fn contains_asset_for_model(
+        &self,
+        model: &CustomVehicleModelRequestV1,
+        connection_generation: u32,
+    ) -> bool {
+        self.assets.iter().any(|asset| {
+            asset.connection_generation == connection_generation
+                && asset.checksum == model.dff_checksum
+                && asset.expected_size == model.dff_size
+                && asset.model_ids.contains(&model.new_id)
+        })
+    }
+
+    fn failed_for_model(&self, model_id: i32) -> bool {
+        self.failed_model_ids.contains(&model_id)
+    }
+
+    fn bytes_for_model(
+        &self,
+        model: &CustomVehicleModelRequestV1,
+        connection_generation: u32,
+    ) -> Option<Arc<Vec<u8>>> {
+        self.assets
+            .iter()
+            .find(|asset| {
+                asset.connection_generation == connection_generation
+                    && asset.checksum == model.dff_checksum
+                    && asset.expected_size == model.dff_size
+                    && asset.model_ids.contains(&model.new_id)
+                    && !asset.attached_model_ids.contains(&model.new_id)
+            })
+            .map(|asset| Arc::clone(&asset.bytes))
+    }
+
+    fn enqueue(&mut self, request: PendingDffAsset) {
+        if let Some(existing) = self.assets.iter_mut().find(|asset| {
+            asset.checksum == request.checksum
+                && asset.expected_size == request.expected_size
+                && asset.connection_generation == request.connection_generation
+        }) {
+            for model_id in request.model_ids {
+                if !existing.model_ids.contains(&model_id) {
+                    existing.model_ids.push(model_id);
+                }
+                self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+            }
+            return;
+        }
+
+        for model_id in request.model_ids.iter().copied() {
+            self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+        }
+        self.buffered_bytes = self.buffered_bytes.saturating_add(request.bytes.len());
+        self.assets.push_back(request);
+    }
+
+    fn remove_asset(&mut self, checksum: u32, generation: u32) {
+        if let Some(index) = self.assets.iter().position(|asset| {
+            asset.checksum == checksum && asset.connection_generation == generation
+        }) {
+            let removed = self.assets.remove(index).expect("matched DFF asset exists");
+            self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes.len());
+        }
+    }
+
+    fn has_capacity_for(&self, byte_count: usize) -> bool {
+        self.assets.len() < MAX_PENDING_TXD_LOADS
+            && self
+                .buffered_bytes
+                .checked_add(byte_count)
+                .is_some_and(|total| total <= MAX_PENDING_TXD_LOAD_BYTES)
+    }
+
+    fn mark_attached(&mut self, checksum: u32, generation: u32, model_id: i32) {
+        if let Some(index) = self.assets.iter().position(|asset| {
+            asset.checksum == checksum && asset.connection_generation == generation
+        }) {
+            let asset = &mut self.assets[index];
+            if !asset.attached_model_ids.contains(&model_id) {
+                asset.attached_model_ids.push(model_id);
+            }
+            if asset
+                .model_ids
+                .iter()
+                .all(|candidate| asset.attached_model_ids.contains(candidate))
+            {
+                let removed = self.assets.remove(index).expect("matched DFF asset exists");
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+
+        self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+    }
+
+    fn mark_failed(&mut self, model_id: i32) {
+        if !self.failed_model_ids.contains(&model_id) {
+            self.failed_model_ids.push(model_id);
+        }
+
+        for index in (0..self.assets.len()).rev() {
+            if self.assets[index].model_ids.contains(&model_id) {
+                self.assets[index].model_ids.retain(|candidate| *candidate != model_id);
+                let all_remaining_attached = self.assets[index]
+                    .model_ids
+                    .iter()
+                    .all(|candidate| self.assets[index].attached_model_ids.contains(candidate));
+                if self.assets[index].model_ids.is_empty() || all_remaining_attached {
+                    let removed = self.assets.remove(index).expect("DFF asset index exists");
+                    self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes.len());
+                }
+            }
+        }
+    }
+
+    fn clear_waiting(&mut self) {
+        self.assets.clear();
+        self.buffered_bytes = 0;
+        self.failed_model_ids.clear();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct VehicleManifestFingerprint {
+    model_type: u8,
+    virtual_world: i32,
+    base_id: i32,
+    dff_checksum: u32,
+    txd_checksum: u32,
+    dff_size: u32,
+    txd_size: u32,
+    time_on: u8,
+    time_off: u8,
+}
+
+impl VehicleManifestFingerprint {
+    fn from_request(model: &CustomVehicleModelRequestV1) -> Self {
+        Self {
+            model_type: model.model_type,
+            virtual_world: model.virtual_world,
+            base_id: model.base_id,
+            dff_checksum: model.dff_checksum,
+            txd_checksum: model.txd_checksum,
+            dff_size: model.dff_size,
+            txd_size: model.txd_size,
+            time_on: model.time_on,
+            time_off: model.time_off,
+        }
+    }
+}
+
+#[derive(Default)]
+struct VehicleLifecycleState {
+    known_model_generations: Vec<(i32, VehicleManifestFingerprint)>,
+    retiring_model_ids: VecDeque<i32>,
+    failed_model_ids: Vec<i32>,
+}
+
+impl VehicleLifecycleState {
+    // Returns true only when this exact manifest generation may be activated.
+    // A changed manifest with the same custom ID must first retire the previous
+    // generation, even when the C++ controller has not allocated a model-info
+    // entry yet (and therefore cannot detect ModelReplacementRequired itself).
+    fn register_model(&mut self, model: &CustomVehicleModelRequestV1) -> bool {
+        let model_id = model.new_id;
+        if self.retiring_model_ids.contains(&model_id) {
+            return false;
+        }
+
+        let fingerprint = VehicleManifestFingerprint::from_request(model);
+        if let Some((_, current)) = self
+            .known_model_generations
+            .iter()
+            .find(|(known_id, _)| *known_id == model_id)
+        {
+            if *current == fingerprint {
+                return true;
+            }
+
+            self.requeue_retiring(model_id);
+            return false;
+        }
+
+        self.known_model_generations.push((model_id, fingerprint));
+        self.failed_model_ids.retain(|failed_id| *failed_id != model_id);
+        true
+    }
+
+    fn is_failed(&self, model_id: i32) -> bool {
+        self.failed_model_ids.contains(&model_id)
+    }
+
+    fn mark_failed(&mut self, model_id: i32) {
+        if !self.failed_model_ids.contains(&model_id) {
+            self.failed_model_ids.push(model_id);
+        }
+    }
+
+    fn begin_retirement(&mut self) {
+        self.failed_model_ids.clear();
+        for (model_id, _) in std::mem::take(&mut self.known_model_generations) {
+            if !self.retiring_model_ids.contains(&model_id) {
+                self.retiring_model_ids.push_back(model_id);
+            }
+        }
+    }
+
+    fn take_retiring(&mut self) -> Option<i32> {
+        self.retiring_model_ids.pop_front()
+    }
+
+    fn requeue_retiring(&mut self, model_id: i32) {
+        if !self.retiring_model_ids.contains(&model_id) {
+            self.retiring_model_ids.push_back(model_id);
+        }
+    }
+
+    fn finish_retiring(&mut self, model_id: i32) {
+        self.retiring_model_ids.retain(|candidate| *candidate != model_id);
+        self.known_model_generations
+            .retain(|(candidate, _)| *candidate != model_id);
+        self.failed_model_ids.retain(|candidate| *candidate != model_id);
+    }
+
+    fn has_pending_retirement(&self) -> bool {
+        !self.retiring_model_ids.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BoundVehicleRecord {
+    vehicle_id: u16,
+    gta_vehicle_handle: i32,
 }
 
 struct BridgeContext {
     adapter: AtomicPtr<CustomVehicleAdapter>,
+    vehicle_model_backend: AtomicPtr<CustomVehicleNativeVehicleModelBackend>,
+    dff_load_queue: Mutex<DffLoadQueueState>,
+    dff_load_queue_changed: Condvar,
+    vehicle_lifecycle: Mutex<VehicleLifecycleState>,
+    session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
+    pending_vehicle_removals: Mutex<VecDeque<u16>>,
+    bound_vehicles: Mutex<Vec<BoundVehicleRecord>>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
     txd_load_queue: Mutex<TxdLoadQueueState>,
@@ -625,6 +1050,12 @@ struct BridgeContext {
     pending_vehicle_id_on_game_thread: AtomicU32,
     pending_vehicle_gta_handle_on_game_thread: AtomicI32,
     pending_vehicle_native_model_id_on_game_thread: AtomicI32,
+    pending_vehicle_swap_preflight_status_on_game_thread: AtomicI32,
+    pending_vehicle_entity_vtable_on_game_thread: AtomicU32,
+    pending_vehicle_set_model_index_address_on_game_thread: AtomicU32,
+    pending_vehicle_delete_rw_object_address_on_game_thread: AtomicU32,
+    pending_vehicle_vehicle_type_on_game_thread: AtomicI32,
+    pending_vehicle_dispatch_family_on_game_thread: AtomicU32,
     txd_pool_slot_probe_request: AtomicI32,
     txd_pool_slot_probe_result: AtomicI32,
     stopping: AtomicBool,
@@ -682,6 +1113,535 @@ unsafe extern "C" fn native_txd_slot_vacancy_callback(
         )
     }))
     .unwrap_or(0)
+}
+
+unsafe extern "C" fn native_model_slot_vacancy_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if user_data.is_null() {
+            return 0;
+        }
+        unsafe { custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot) }
+            .eq(&1) as i32
+    }))
+    .unwrap_or(0)
+}
+
+unsafe extern "C" fn native_model_create_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return 0;
+        }
+        let request = &*model;
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&request.new_id)
+        {
+            return 0;
+        }
+
+        let status = custom_vehicle_windows_native_create_vehicle_model_info(
+            request.new_id,
+            native_model_slot,
+            request.base_id,
+        );
+        if status == 1 || status == 2 { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+unsafe extern "C" fn native_model_assets_callback(
+    user_data: *mut c_void,
+    _native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return NATIVE_ASSET_LOAD_FAILED;
+        }
+        let context = &*user_data.cast::<BridgeContext>();
+        let request = &*model;
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&request.new_id)
+        {
+            return NATIVE_ASSET_LOAD_FAILED;
+        }
+
+        let adapter = context.adapter();
+        if adapter.is_null()
+            || custom_vehicle_adapter_is_model_ready(adapter, request.new_id) != 1
+        {
+            return NATIVE_ASSET_LOAD_PENDING;
+        }
+
+        let txd_loaded = context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .loaded_models
+            .contains(&request.new_id);
+        if !txd_loaded {
+            return NATIVE_ASSET_LOAD_PENDING;
+        }
+
+        let generation = context.connection_generation.load(Ordering::Acquire);
+        let dff_queue = context
+            .dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if dff_queue.failed_for_model(request.new_id) {
+            return NATIVE_ASSET_LOAD_FAILED;
+        }
+        if dff_queue.bytes_for_model(request, generation).is_none() {
+            return NATIVE_ASSET_LOAD_PENDING;
+        }
+        NATIVE_ASSET_LOAD_READY
+    }))
+    .unwrap_or(NATIVE_ASSET_LOAD_FAILED)
+}
+
+unsafe extern "C" fn native_model_attach_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return NATIVE_ATTACH_FAILED;
+        }
+        let context = &*user_data.cast::<BridgeContext>();
+        let request = &*model;
+        let generation = context.connection_generation.load(Ordering::Acquire);
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&request.new_id)
+        {
+            return NATIVE_ATTACH_FAILED;
+        }
+
+        let adapter = context.adapter();
+        if adapter.is_null()
+            || custom_vehicle_adapter_is_model_ready(adapter, request.new_id) != 1
+        {
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        let txd_loaded = context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .loaded_models
+            .contains(&request.new_id);
+        if !txd_loaded {
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        let bytes = {
+            let dff_queue = context
+                .dff_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if dff_queue.failed_for_model(request.new_id) {
+                return NATIVE_ATTACH_FAILED;
+            }
+            dff_queue.bytes_for_model(request, generation)
+        };
+        let Some(bytes) = bytes else {
+            return NATIVE_ATTACH_PENDING;
+        };
+
+        // A prior attach attempt may have left a cleanup-pending clump/collision.
+        // Retry its native teardown before parsing a second DFF into the same clone.
+        if custom_vehicle_windows_native_unload_vehicle_dff(
+            request.new_id,
+            native_model_slot,
+        ) != 1
+        {
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        // This callback is invoked only by VehicleModelLifecycleController from
+        // the verified game-thread tick. The Arc keeps the DFF buffer alive until
+        // RpClumpStreamRead and stream close have returned.
+        let status = custom_vehicle_windows_native_load_vehicle_dff_from_memory(
+            request.new_id,
+            native_model_slot,
+            bytes.as_ptr(),
+            bytes.len(),
+        );
+
+        if status == 1 {
+            if context.connection_generation.load(Ordering::Acquire) != generation {
+                let _ = custom_vehicle_windows_native_unload_vehicle_dff(
+                    request.new_id,
+                    native_model_slot,
+                );
+                return NATIVE_ATTACH_FAILED;
+            }
+
+            let mut queue = context
+                .dff_load_queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            queue.mark_attached(request.dff_checksum, generation, request.new_id);
+            drop(queue);
+            context.dff_load_queue_changed.notify_all();
+            return NATIVE_ATTACH_READY;
+        }
+
+        if status == -5 || status == -8 {
+            // Collision/clump rollback is uncertain. Ask the native unload path
+            // to retry; keep the lifecycle stage pending and retain the buffer.
+            let _ = custom_vehicle_windows_native_unload_vehicle_dff(
+                request.new_id,
+                native_model_slot,
+            );
+            return NATIVE_ATTACH_PENDING;
+        }
+
+        if status == 0 {
+            let mut capacity = 0;
+            let mut free_slots = 0;
+            if custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+                &mut capacity,
+                &mut free_slots,
+            ) == 1
+                && free_slots == 0
+            {
+                return NATIVE_ATTACH_PENDING;
+            }
+        }
+
+        context
+            .dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .mark_failed(request.new_id);
+        context.dff_load_queue_changed.notify_all();
+        NATIVE_ATTACH_FAILED
+    }))
+    .unwrap_or(NATIVE_ATTACH_FAILED)
+}
+
+fn release_model_txd_resources(
+    context: &BridgeContext,
+    custom_model_id: i32,
+) -> bool {
+    let registry = context.txd_slot_registry.load(Ordering::Acquire);
+    if registry.is_null() {
+        return true;
+    }
+
+    let mut txd_pool_slot = -1;
+    let mut txd_resource_id = -1;
+    let found = unsafe {
+        custom_vehicle_native_txd_slot_registry_find(
+            registry,
+            custom_model_id,
+            &mut txd_pool_slot,
+            &mut txd_resource_id,
+        )
+    } == 1;
+    if !found {
+        return true;
+    }
+
+    if unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) } != 1 {
+        // Before DFF attachment, the backend still owns the temporary loader
+        // reference and can abort it directly.
+        let abort_status = unsafe {
+            custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
+        };
+
+        if abort_status != 1 {
+            // After DeleteRwObject, the clump's final CTxdStore::RemoveRef has
+            // already triggered CStreaming::RemoveModel and removed the
+            // dictionary. The backend must now remove the empty TxdDef pool
+            // slot through its separate finalizer.
+            let _ = unsafe {
+                custom_vehicle_windows_native_finalize_released_txd_slot(custom_model_id)
+            };
+        }
+    }
+
+    if unsafe { custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot) } != 1 {
+        return false;
+    }
+
+    release_native_txd_slot_mapping(context, custom_model_id)
+}
+
+unsafe extern "C" fn native_model_destroy_callback(
+    user_data: *mut c_void,
+    native_model_slot: i32,
+    model: *const CustomVehicleModelRequestV1,
+    completed_stage: u8,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if user_data.is_null() || model.is_null() {
+            return 0;
+        }
+        let context = &*user_data.cast::<BridgeContext>();
+        let request = &*model;
+
+        // Unload is idempotent for a clone with no clump and retries any
+        // cleanup-pending native DFF/clump state left by an earlier callback.
+        let model_info_vacant =
+            custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot) == 1;
+        if !model_info_vacant
+            && completed_stage >= NATIVE_MODEL_STAGE_MODEL_INFO_CREATED
+            && custom_vehicle_windows_native_unload_vehicle_dff(
+                request.new_id,
+                native_model_slot,
+            ) != 1
+        {
+            return 0;
+        }
+
+        if custom_vehicle_windows_native_destroy_vehicle_model_info(
+            request.new_id,
+            native_model_slot,
+        ) != 1
+        {
+            return 0;
+        }
+
+        if !release_model_txd_resources(context, request.new_id) {
+            return 0;
+        }
+
+        context
+            .dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .mark_failed(request.new_id);
+        context.dff_load_queue_changed.notify_all();
+
+        context
+            .txd_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .loaded_models
+            .retain(|model_id| *model_id != request.new_id);
+
+        1
+    }))
+    .unwrap_or(0)
+}
+
+fn native_vehicle_model_callbacks(
+    context: &BridgeContext,
+) -> CustomVehicleNativeVehicleModelCallbacksV1 {
+    CustomVehicleNativeVehicleModelCallbacksV1 {
+        struct_size: std::mem::size_of::<CustomVehicleNativeVehicleModelCallbacksV1>() as u32,
+        abi_version: 1,
+        user_data: (context as *const BridgeContext).cast_mut().cast(),
+        is_slot_vacant: Some(native_model_slot_vacancy_callback),
+        create_model_info: Some(native_model_create_callback),
+        request_or_poll_vehicle_assets: Some(native_model_assets_callback),
+        attach_vehicle_clump: Some(native_model_attach_callback),
+        destroy_model: Some(native_model_destroy_callback),
+    }
+}
+
+fn prepare_vehicle_manifest_generations(context: &BridgeContext) -> bool {
+    // Retirement is deliberately discovered before the TXD download queue is
+    // consumed. Otherwise a new TXD request using the same custom ID could see
+    // the previous generation's loaded_models marker/native mapping and ACK
+    // without loading the replacement dictionary.
+    if context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .has_pending_retirement()
+    {
+        return true;
+    }
+
+    let adapter = context.adapter();
+    if adapter.is_null() {
+        return false;
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } == 1 {
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .register_model(&model);
+        }
+    }
+
+    context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .has_pending_retirement()
+}
+
+fn process_pending_vehicle_model_lifecycle(context: &BridgeContext) -> bool {
+    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+    if backend.is_null() {
+        return false;
+    }
+
+    let callbacks = native_vehicle_model_callbacks(context);
+    let retiring = context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take_retiring();
+
+    if let Some(custom_model_id) = retiring {
+        let mut native_model_slot = -1;
+        let found = unsafe {
+            custom_vehicle_native_vehicle_model_backend_find(
+                backend,
+                custom_model_id,
+                &mut native_model_slot,
+            )
+        } == 1;
+
+        let status = if found {
+            unsafe {
+                custom_vehicle_native_vehicle_model_backend_retire(
+                    backend,
+                    custom_model_id,
+                    &callbacks,
+                )
+            }
+        } else {
+            NATIVE_MODEL_BACKEND_NOT_FOUND
+        };
+
+        match status {
+            NATIVE_MODEL_BACKEND_RELEASED | NATIVE_MODEL_BACKEND_NOT_FOUND => {
+                // Models that never entered the native model lifecycle can
+                // still own a downloaded TXD slot. Clean that standalone asset.
+                if !found && !release_model_txd_resources(context, custom_model_id) {
+                    context
+                        .vehicle_lifecycle
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .requeue_retiring(custom_model_id);
+                    return true;
+                }
+                context
+                    .txd_load_queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .loaded_models
+                    .retain(|model_id| *model_id != custom_model_id);
+                context
+                    .vehicle_lifecycle
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .finish_retiring(custom_model_id);
+            }
+            NATIVE_MODEL_BACKEND_IN_USE
+            | NATIVE_MODEL_BACKEND_CLEANUP_PENDING
+            | NATIVE_MODEL_BACKEND_INVALID_REQUEST
+            | NATIVE_MODEL_BACKEND_RETIRING => {
+                context
+                    .vehicle_lifecycle
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .requeue_retiring(custom_model_id);
+            }
+            _ => {
+                // Unknown failures remain retired. Do not discard the ID or make
+                // any model-info/TXD slot reusable without a successful cleanup.
+                context
+                    .vehicle_lifecycle
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .requeue_retiring(custom_model_id);
+            }
+        }
+        return true;
+    }
+
+    let adapter = context.adapter();
+    if adapter.is_null() {
+        return false;
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    let mut model_requests = Vec::new();
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } == 1 {
+            model_requests.push(model);
+        }
+    }
+
+    for model in model_requests {
+        let failed = context
+            .vehicle_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_failed(model.new_id);
+        if failed
+            || unsafe { custom_vehicle_adapter_is_model_ready(adapter, model.new_id) } != 1
+        {
+            continue;
+        }
+        if unsafe { custom_vehicle_native_vehicle_model_backend_is_active(backend, model.new_id) } == 1 {
+            continue;
+        }
+
+        let mut native_model_slot = -1;
+        let status = unsafe {
+            custom_vehicle_native_vehicle_model_backend_activate(
+                backend,
+                &model,
+                1,
+                &callbacks,
+                &mut native_model_slot,
+            )
+        };
+
+        // Temporary conditions remain retryable. Permanent create/load/attach
+        // errors are quarantined for this session to avoid an infinite rebuild
+        // loop on every game tick.
+        if matches!(status, -6 | -7 | -8) {
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .mark_failed(model.new_id);
+        } else if status == NATIVE_MODEL_BACKEND_REPLACEMENT_REQUIRED {
+            // The manifest changed while an older generation still owns the
+            // same custom ID. Retire the old native clone first; after cleanup,
+            // the current manifest entry is re-registered and activated.
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .requeue_retiring(model.new_id);
+        } else if status == NATIVE_MODEL_BACKEND_CLEANUP_PENDING
+            || status == NATIVE_MODEL_BACKEND_RETIRING
+        {
+            context
+                .vehicle_lifecycle
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .requeue_retiring(model.new_id);
+        }
+
+        // The controller records Reserved/ModelInfoCreated/AssetsLoaded stages.
+        // One activation attempt per game tick is enough to preserve pool capacity.
+        return true;
+    }
+
+    false
 }
 
 fn execute_txd_slot_operation(
@@ -818,7 +1778,9 @@ fn release_native_txd_slot_mapping(
         )
     } != 1
     {
-        return false;
+        // Idempotent teardown: once the portable registry no longer owns this
+        // model, there is no TXD slot this helper is allowed to release.
+        return true;
     }
 
     // Retire before native teardown so the mapping cannot be reused mid-cleanup.
@@ -913,7 +1875,11 @@ fn abort_loaded_txd_models(context: &BridgeContext, model_ids: &[i32]) -> bool {
         let aborted = unsafe {
             custom_vehicle_windows_native_abort_txd_memory_load(custom_model_id)
         } == 1;
-        if !aborted {
+        let finalized = !aborted
+            && unsafe {
+                custom_vehicle_windows_native_finalize_released_txd_slot(custom_model_id)
+            } == 1;
+        if !aborted && !finalized {
             retire_txd_mapping_after_cleanup_failure(context, custom_model_id);
             queue_txd_cleanup(context, custom_model_id, false);
             cleanup_succeeded = false;
@@ -999,14 +1965,38 @@ fn process_pending_txd_cleanup(context: &BridgeContext) -> bool {
     };
 
     if !cleanup.native_teardown_complete {
+        let registry = context.txd_slot_registry.load(Ordering::Acquire);
+        let mut slot = -1;
+        let mut resource_id = -1;
+        let has_mapping = !registry.is_null()
+            && unsafe {
+                custom_vehicle_native_txd_slot_registry_find(
+                    registry,
+                    cleanup.custom_model_id,
+                    &mut slot,
+                    &mut resource_id,
+                )
+            } == 1;
+
+        if !has_mapping {
+            // Lifecycle retirement or an earlier cleanup may already have
+            // released this model's TXD mapping.
+            context.txd_load_queue_changed.notify_all();
+            return true;
+        }
+
         let aborted = unsafe {
             custom_vehicle_windows_native_abort_txd_memory_load(cleanup.custom_model_id)
         } == 1;
-        if aborted {
+        let finalized = !aborted
+            && unsafe {
+                custom_vehicle_windows_native_finalize_released_txd_slot(cleanup.custom_model_id)
+            } == 1;
+        if aborted || finalized {
             cleanup.native_teardown_complete = true;
         } else {
-            // If GTA already removed the TXD and the backend ledger was cleared,
-            // accept only the exact native vacancy proof as completed teardown.
+            // If abort/finalization did not complete, accept only an exact native
+            // vacancy proof. Otherwise retain the retired mapping for another tick.
             let registry = context.txd_slot_registry.load(Ordering::Acquire);
             let mut slot = -1;
             let mut resource_id = -1;
@@ -1141,16 +2131,14 @@ fn process_pending_txd_load(context: &BridgeContext) {
         }
 
         let adapter = context.adapter();
-        let completed = !adapter.is_null()
-            && unsafe {
-                custom_vehicle_adapter_complete_asset(
-                    adapter,
-                    ASSET_TYPE_TXD,
-                    request.checksum,
-                    request.bytes.as_ptr(),
-                    request.bytes.len(),
-                )
-            } != 0;
+        let completed = complete_asset_for_generation(
+            context,
+            request.connection_generation,
+            adapter,
+            ASSET_TYPE_TXD,
+            request.checksum,
+            request.bytes.as_slice(),
+        );
 
         let mut queue = context
             .txd_load_queue
@@ -1261,16 +2249,14 @@ fn process_pending_txd_load(context: &BridgeContext) {
             }
 
             let adapter = context.adapter();
-            let completed = !adapter.is_null()
-                && unsafe {
-                    custom_vehicle_adapter_complete_asset(
-                        adapter,
-                        ASSET_TYPE_TXD,
-                        request.checksum,
-                        request.bytes.as_ptr(),
-                        request.bytes.len(),
-                    )
-                } != 0;
+            let completed = complete_asset_for_generation(
+                context,
+                request.connection_generation,
+                adapter,
+                ASSET_TYPE_TXD,
+                request.checksum,
+                request.bytes.as_slice(),
+            );
 
             if completed {
                 // Publish ownership while holding the queue lock. Session reset
@@ -1354,6 +2340,26 @@ fn process_pending_txd_slot_operation(context: &BridgeContext) -> bool {
     true
 }
 
+fn destroy_empty_vehicle_model_backend(context: &BridgeContext) -> bool {
+    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+    if backend.is_null() {
+        return true;
+    }
+
+    if unsafe { custom_vehicle_native_vehicle_model_backend_size(backend) } != 0 {
+        return false;
+    }
+
+    if unsafe { custom_vehicle_native_vehicle_model_backend_destroy(backend) } != 1 {
+        return false;
+    }
+
+    context
+        .vehicle_model_backend
+        .store(ptr::null_mut(), Ordering::Release);
+    true
+}
+
 fn destroy_empty_txd_slot_registry(context: &BridgeContext) -> bool {
     let registry = context.txd_slot_registry.load(Ordering::Acquire);
     if registry.is_null() {
@@ -1387,6 +2393,34 @@ fn txd_slot_registry_can_shutdown(context: &BridgeContext) -> bool {
     if txd_loads.has_pending_work() {
         return false;
     }
+    drop(txd_loads);
+
+    // Match clear_waiting_txd_loads lock order: TXD queue -> lifecycle -> DFF queue.
+    // This avoids a shutdown/disconnect deadlock while both paths inspect owners.
+    let lifecycle = context
+        .vehicle_lifecycle
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if lifecycle.has_pending_retirement() {
+        return false;
+    }
+
+    let dff_queue = context
+        .dff_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !dff_queue.assets.is_empty() || dff_queue.buffered_bytes != 0 {
+        return false;
+    }
+    drop(dff_queue);
+    drop(lifecycle);
+
+    let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+    if !backend.is_null()
+        && unsafe { custom_vehicle_native_vehicle_model_backend_size(backend) } != 0
+    {
+        return false;
+    }
 
     let registry = context.txd_slot_registry.load(Ordering::Acquire);
     registry.is_null()
@@ -1411,6 +2445,18 @@ impl BridgeContext {
             .store(-1, Ordering::Release);
         self.pending_vehicle_native_model_id_on_game_thread
             .store(-1, Ordering::Release);
+        self.pending_vehicle_swap_preflight_status_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_entity_vtable_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_set_model_index_address_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_delete_rw_object_address_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_vehicle_type_on_game_thread
+            .store(-1, Ordering::Release);
+        self.pending_vehicle_dispatch_family_on_game_thread
+            .store(0, Ordering::Release);
     }
 
     fn clear_pending_vehicles(&self) {
@@ -1418,23 +2464,58 @@ impl BridgeContext {
         if !queue.is_null() {
             unsafe { custom_vehicle_pending_vehicle_queue_clear(queue) };
         }
+        let bound_ids = self
+            .bound_vehicles
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let mut removals = self
+            .pending_vehicle_removals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for bound_vehicle in bound_ids {
+            let _ = queue_vehicle_removal(&mut removals, bound_vehicle.vehicle_id);
+        }
         self.pending_vehicle_count_on_game_thread
             .store(0, Ordering::Release);
         self.clear_pending_vehicle_probe();
     }
 
     fn clear_waiting_txd_loads(&self) {
+        // Serialize session generation changes with all worker-side asset
+        // completion calls. A stale download must never complete a new session's
+        // active request, even when both sessions use the same checksum.
+        let _completion_guard = self
+            .session_completion
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+
         let mut queue = self
             .txd_load_queue
             .lock()
             .unwrap_or_else(|error| error.into_inner());
 
+        // Move every lifecycle entry into the game-thread retirement queue
+        // before clearing any downloaded buffers. A DFF may already be attached
+        // even though its asset request is still retained for other shared models.
+        self.vehicle_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .begin_retirement();
+
         // Advance the generation under the same lock used to publish loaded
         // models. This makes disconnect cleanup atomic with load completion.
         self.connection_generation.fetch_add(1, Ordering::AcqRel);
-        queue.clear_waiting();
+        queue.clear_waiting_for_lifecycle();
+
+        self.dff_load_queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear_waiting();
+
         drop(queue);
         self.txd_load_queue_changed.notify_all();
+        self.dff_load_queue_changed.notify_all();
     }
 }
 
@@ -1559,12 +2640,23 @@ unsafe extern "system" fn native_game_tick_callback(
                 .store(probe_result, Ordering::Release);
         }
 
-        // Manual TXD allocation/release has priority. Otherwise parse at most
-        // one verified TXD model on this verified game-thread callback.
-        if !process_pending_txd_slot_operation(&context)
-            && !process_pending_txd_cleanup(&context)
-        {
-            process_pending_txd_load(&context);
+        // Detect a changed manifest generation before processing a new TXD
+        // buffer for the same custom ID. Retire the previous native model/TXD
+        // first; only a later tick may consume the replacement TXD request.
+        if prepare_vehicle_manifest_generations(&context) {
+            process_pending_vehicle_model_lifecycle(&context);
+        } else {
+            // Manual TXD allocation/release has priority. Otherwise parse at
+            // most one verified TXD model on this game-thread callback.
+            if !process_pending_txd_slot_operation(&context)
+                && !process_pending_txd_cleanup(&context)
+            {
+                process_pending_txd_load(&context);
+            }
+
+            // Model-info/DFF activation runs after TXD processing so its asset
+            // callback can observe a completed native TXD load in this tick.
+            process_pending_vehicle_model_lifecycle(&context);
         }
 
         let queue = context.pending_vehicle_queue();
@@ -1581,18 +2673,129 @@ unsafe extern "system" fn native_game_tick_callback(
             .pending_vehicle_count_on_game_thread
             .store(pending, Ordering::Release);
 
-        // Peek the oldest stream-in without removing it. Map the SA-MP vehicle ID
-        // to its current GTA handle, then verify it in this scoped game-thread call.
+        let Some(pool_service) = callback_context.samp_pools else {
+            context.clear_pending_vehicle_probe();
+            return;
+        };
+
+        // A vehicle-remove RPC is observed before the stock handler runs. Wait
+        // until that vehicle no longer uses its leased custom slot before
+        // releasing the generation token; a reused SA-MP ID is safe because a
+        // newly spawned entity has the rewritten stock base model.
+        let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+        let mut blocked_vehicle_id = None;
+        let mut released_vehicle_ids = Vec::new();
+        {
+            let mut removals = context
+                .pending_vehicle_removals
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(vehicle_id) = removals.front().copied() {
+                if backend.is_null() {
+                    blocked_vehicle_id = Some(vehicle_id);
+                } else {
+                    let mut binding = CustomVehicleVehicleModelBindingV1::default();
+                    let found = unsafe {
+                        custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+                            backend,
+                            vehicle_id,
+                            &mut binding,
+                        )
+                    } == 1;
+
+                    if !found {
+                        removals.pop_front();
+                        released_vehicle_ids.push(vehicle_id);
+                    } else {
+                        let release_binding = || unsafe {
+                            custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                                backend,
+                                &binding,
+                            )
+                        };
+
+                        let saved_handle = context
+                            .bound_vehicles
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .iter()
+                            .find(|bound| bound.vehicle_id == vehicle_id)
+                            .map(|bound| bound.gta_vehicle_handle);
+                        let vehicle_handle = match saved_handle {
+                            Some(handle) => Ok(Some(handle)),
+                            None => pool_service.vehicle_handle(vehicle_id),
+                        };
+
+                        match vehicle_handle {
+                            Ok(None) => {
+                                if release_binding() == 1 {
+                                    removals.pop_front();
+                                    released_vehicle_ids.push(vehicle_id);
+                                } else {
+                                    blocked_vehicle_id = Some(vehicle_id);
+                                }
+                            }
+                            Err(_) => {
+                                blocked_vehicle_id = Some(vehicle_id);
+                            }
+                            Ok(Some(handle)) => {
+                                let exists = callback_context
+                                    .gta
+                                    .entity_exists(&_game_context, GTA_POOL_VEHICLE_V1, handle)
+                                    .unwrap_or(false);
+                                if !exists {
+                                    if release_binding() == 1 {
+                                        removals.pop_front();
+                                        released_vehicle_ids.push(vehicle_id);
+                                    } else {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    }
+                                } else {
+                                    let mut current_model_id = -1;
+                                    let read_status = unsafe {
+                                        custom_vehicle_windows_native_read_vehicle_model_id(
+                                            handle,
+                                            &mut current_model_id,
+                                        )
+                                    };
+                                    if read_status != 1
+                                        || current_model_id == binding.native_model_slot
+                                    {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    } else if release_binding() == 1 {
+                                        removals.pop_front();
+                                        released_vehicle_ids.push(vehicle_id);
+                                    } else {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !released_vehicle_ids.is_empty() {
+            let mut bound_ids = context
+                .bound_vehicles
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            bound_ids.retain(|bound| !released_vehicle_ids.contains(&bound.vehicle_id));
+        }
+
+        // Preserve per-vehicle remove-before-add ordering when the server reuses
+        // an ID in the same network burst. Other vehicle IDs can still progress.
         let mut request = CustomVehicleStreamInVehicleV1::default();
         if unsafe { custom_vehicle_pending_vehicle_queue_peek(queue, &mut request) } != 1 {
             context.clear_pending_vehicle_probe();
             return;
         }
-
-        let Some(pool_service) = callback_context.samp_pools else {
+        if blocked_vehicle_id == Some(request.vehicle_id) {
             context.clear_pending_vehicle_probe();
             return;
-        };
+        }
+
         let handle = match pool_service.vehicle_handle(request.vehicle_id) {
             Ok(Some(handle)) => handle,
             _ => {
@@ -1609,17 +2812,50 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
-        // The SDK handle is a GTA vehicle-pool reference, not an address.
-        // Resolve it through the pinned CPools::GetVehicle profile entry only
-        // after the SDK has confirmed the entity in this game-thread scope.
+        // Resolve the SDK pool handle only after the SDK confirms the entity in
+        // this game-thread scope. The native helper repeats the pool/type checks.
         let mut native_model_id = -1;
-        let native_read = unsafe {
+        if unsafe {
             custom_vehicle_windows_native_read_vehicle_model_id(handle, &mut native_model_id)
-        };
-        if native_read != 1 {
+        } != 1
+        {
             context.clear_pending_vehicle_probe();
             return;
         }
+
+        let mut native_model_slot = -1;
+        let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+        let model_slot_found = !backend.is_null()
+            && unsafe {
+                custom_vehicle_native_vehicle_model_backend_find(
+                    backend,
+                    request.custom_model_id,
+                    &mut native_model_slot,
+                )
+            } == 1;
+
+        let mut entity_vtable = 0u32;
+        let mut set_model_index_address = 0u32;
+        let mut delete_rw_object_address = 0u32;
+        let mut vehicle_type = -1i32;
+        let mut dispatch_family = 0u8;
+        let preflight_status = if model_slot_found {
+            unsafe {
+                custom_vehicle_windows_native_preflight_vehicle_model_swap(
+                    handle,
+                    request.base_model_id,
+                    request.custom_model_id,
+                    native_model_slot,
+                    &mut entity_vtable,
+                    &mut set_model_index_address,
+                    &mut delete_rw_object_address,
+                    &mut vehicle_type,
+                    &mut dispatch_family,
+                )
+            }
+        } else {
+            0 // Model clone/clump is not active yet; the queued stream-in can retry next tick.
+        };
 
         context
             .pending_vehicle_id_on_game_thread
@@ -1630,15 +2866,165 @@ unsafe extern "system" fn native_game_tick_callback(
         context
             .pending_vehicle_native_model_id_on_game_thread
             .store(native_model_id, Ordering::Relaxed);
-
-        // Publish the validity flag last. Readers that acquire it see one
-        // coherent read-only probe snapshot from this game-thread callback.
+        context
+            .pending_vehicle_swap_preflight_status_on_game_thread
+            .store(preflight_status, Ordering::Relaxed);
+        context
+            .pending_vehicle_entity_vtable_on_game_thread
+            .store(entity_vtable, Ordering::Relaxed);
+        context
+            .pending_vehicle_set_model_index_address_on_game_thread
+            .store(set_model_index_address, Ordering::Relaxed);
+        context
+            .pending_vehicle_delete_rw_object_address_on_game_thread
+            .store(delete_rw_object_address, Ordering::Relaxed);
+        context
+            .pending_vehicle_vehicle_type_on_game_thread
+            .store(vehicle_type, Ordering::Relaxed);
+        context
+            .pending_vehicle_dispatch_family_on_game_thread
+            .store(u32::from(dispatch_family), Ordering::Relaxed);
         context
             .pending_vehicle_base_exists_on_game_thread
             .store(
                 is_expected_base_vehicle_model(native_model_id, request.base_model_id),
                 Ordering::Release,
             );
+
+        if backend.is_null() {
+            return;
+        }
+        let mut native_model_slot = -1;
+        if unsafe {
+            custom_vehicle_native_vehicle_model_backend_find(
+                backend,
+                request.custom_model_id,
+                &mut native_model_slot,
+            )
+        } != 1
+            || unsafe {
+                custom_vehicle_native_vehicle_model_backend_is_active(
+                    backend,
+                    request.custom_model_id,
+                )
+            } != 1
+        {
+            // Asset/model lifecycle work is asynchronous; leave the copied
+            // stream-in at the head of the queue until its native clump is ready.
+            return;
+        }
+
+        let mut binding = CustomVehicleVehicleModelBindingV1::default();
+        let bind_status = unsafe {
+            custom_vehicle_native_vehicle_model_backend_bind_vehicle(
+                backend,
+                request.vehicle_id,
+                request.custom_model_id,
+                &mut binding,
+            )
+        };
+        if bind_status != 1 && bind_status != 2 {
+            // Another custom generation still owns this vehicle ID. The matching
+            // remove RPC must release that lease before a new binding is allowed.
+            return;
+        }
+
+        let swap_status = if native_model_id == native_model_slot {
+            2 // The entity was already swapped; only its binding needed recovery.
+        } else if native_model_id == request.base_model_id {
+            unsafe {
+                custom_vehicle_windows_native_set_vehicle_model_index(
+                    handle,
+                    request.base_model_id,
+                    request.custom_model_id,
+                    native_model_slot,
+                )
+            }
+        } else {
+            0 // Stale queue record: do not overwrite an unrelated vehicle model.
+        };
+
+        if swap_status == 1 || swap_status == 2 {
+            {
+                let mut bound_ids = context
+                    .bound_vehicles
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if let Some(bound) = bound_ids
+                    .iter_mut()
+                    .find(|bound| bound.vehicle_id == request.vehicle_id)
+                {
+                    bound.gta_vehicle_handle = handle;
+                } else {
+                    bound_ids.push(BoundVehicleRecord {
+                        vehicle_id: request.vehicle_id,
+                        gta_vehicle_handle: handle,
+                    });
+                }
+            }
+            let mut popped = CustomVehicleStreamInVehicleV1::default();
+            let pop_status =
+                unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut popped) };
+            if pop_status == 1 && popped.vehicle_id == request.vehicle_id {
+                context
+                    .pending_vehicle_count_on_game_thread
+                    .store(
+                        unsafe { custom_vehicle_pending_vehicle_queue_size(queue) },
+                        Ordering::Release,
+                    );
+            }
+            return;
+        }
+
+        if swap_status != -5 {
+            // The native helper either left the base model intact or restored it.
+            // Release the just-acquired lease so model retirement cannot be stuck.
+            let released = unsafe {
+                custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                    backend,
+                    &binding,
+                )
+            } == 1;
+            if released {
+                context
+                    .bound_vehicles
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .retain(|bound| bound.vehicle_id != request.vehicle_id);
+            }
+            if swap_status == 0
+                || swap_status == -1
+                || swap_status == -2
+                || swap_status == -3
+                || swap_status == -4
+                || swap_status == -6
+            {
+                let mut discarded = CustomVehicleStreamInVehicleV1::default();
+                let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
+            }
+        } else {
+            // Rollback could not be proven. Keep the binding lease and block model
+            // retirement until a later vehicle-remove event confirms teardown.
+            {
+                let mut bound_ids = context
+                    .bound_vehicles
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if let Some(bound) = bound_ids
+                    .iter_mut()
+                    .find(|bound| bound.vehicle_id == request.vehicle_id)
+                {
+                    bound.gta_vehicle_handle = handle;
+                } else {
+                    bound_ids.push(BoundVehicleRecord {
+                        vehicle_id: request.vehicle_id,
+                        gta_vehicle_handle: handle,
+                    });
+                }
+            }
+            let mut discarded = CustomVehicleStreamInVehicleV1::default();
+            let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
+        }
     }));
 }
 
@@ -1760,13 +3146,31 @@ fn initialize() {
         return;
     }
 
+    let vehicle_model_backend = unsafe {
+        custom_vehicle_native_vehicle_model_backend_create(612, 19_999)
+    };
+    if vehicle_model_backend.is_null() {
+        unsafe {
+            let _ = custom_vehicle_native_txd_slot_registry_destroy(txd_slot_registry);
+            let _ = custom_vehicle_pending_vehicle_queue_destroy(pending_vehicles);
+        }
+        return;
+    }
+
     let cache_root = cache_root();
     let (outgoing_tx, outgoing_rx) = mpsc::channel();
     let (download_tx, download_rx) = mpsc::channel();
     let (connection_events_tx, connection_events_rx) = mpsc::channel();
     let context = Arc::new(BridgeContext {
         adapter: AtomicPtr::new(ptr::null_mut()),
+        vehicle_model_backend: AtomicPtr::new(vehicle_model_backend),
+        dff_load_queue: Mutex::new(DffLoadQueueState::default()),
+        dff_load_queue_changed: Condvar::new(),
+        vehicle_lifecycle: Mutex::new(VehicleLifecycleState::default()),
+        session_completion: Mutex::new(()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
+        pending_vehicle_removals: Mutex::new(VecDeque::new()),
+        bound_vehicles: Mutex::new(Vec::new()),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
         txd_load_queue: Mutex::new(TxdLoadQueueState::default()),
@@ -1784,6 +3188,12 @@ fn initialize() {
         pending_vehicle_id_on_game_thread: AtomicU32::new(0),
         pending_vehicle_gta_handle_on_game_thread: AtomicI32::new(-1),
         pending_vehicle_native_model_id_on_game_thread: AtomicI32::new(-1),
+        pending_vehicle_swap_preflight_status_on_game_thread: AtomicI32::new(0),
+        pending_vehicle_entity_vtable_on_game_thread: AtomicU32::new(0),
+        pending_vehicle_set_model_index_address_on_game_thread: AtomicU32::new(0),
+        pending_vehicle_delete_rw_object_address_on_game_thread: AtomicU32::new(0),
+        pending_vehicle_vehicle_type_on_game_thread: AtomicI32::new(-1),
+        pending_vehicle_dispatch_family_on_game_thread: AtomicU32::new(0),
         txd_pool_slot_probe_request: AtomicI32::new(-1),
         txd_pool_slot_probe_result: AtomicI32::new(-1),
         stopping: AtomicBool::new(false),
@@ -2066,6 +3476,20 @@ fn handle_world_vehicle_add(
     SampClientSdkHookAction::Continue
 }
 
+fn queue_vehicle_removal(queue: &mut VecDeque<u16>, vehicle_id: u16) -> bool {
+    if vehicle_id >= MAX_SAMP_VEHICLE_POOL_SIZE {
+        return false;
+    }
+    if queue.contains(&vehicle_id) {
+        return true;
+    }
+    if queue.len() >= usize::from(MAX_SAMP_VEHICLE_POOL_SIZE) {
+        return false;
+    }
+    queue.push_back(vehicle_id);
+    true
+}
+
 fn handle_world_vehicle_remove(
     context: &BridgeContext,
     event: &mut samp_client_sdk::events::Event<'_>,
@@ -2080,6 +3504,11 @@ fn handle_world_vehicle_remove(
                 if !queue.is_null() {
                     unsafe { custom_vehicle_pending_vehicle_queue_cancel(queue, vehicle_id) };
                 }
+                let mut removals = context
+                    .pending_vehicle_removals
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let _ = queue_vehicle_removal(&mut removals, vehicle_id);
             }
         }
     }
@@ -2160,9 +3589,17 @@ unsafe extern "C" fn begin_download_callback(
         }
 
         let context = unsafe { &*user_data.cast::<BridgeContext>() };
+        // Snapshot the session generation while serialized with disconnect
+        // cleanup. A callback already in flight during reset is stamped with the
+        // old generation and its worker result will be rejected.
+        let _completion_guard = context
+            .session_completion
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if context.stopping.load(Ordering::Acquire) {
             return 0;
         }
+        let connection_generation = context.connection_generation.load(Ordering::Acquire);
 
         let url_bytes = unsafe { slice::from_raw_parts(url, url_size) };
         let Ok(url) = std::str::from_utf8(url_bytes) else {
@@ -2175,6 +3612,7 @@ unsafe extern "C" fn begin_download_callback(
                 asset_type,
                 checksum,
                 expected_size,
+                connection_generation,
                 url: url.to_owned(),
             }))
             .is_ok()
@@ -2185,6 +3623,37 @@ unsafe extern "C" fn begin_download_callback(
         }
     })
     .unwrap_or(0)
+}
+
+fn complete_asset_for_generation(
+    context: &BridgeContext,
+    generation: u32,
+    adapter: *mut CustomVehicleAdapter,
+    asset_type: u8,
+    checksum: u32,
+    bytes: &[u8],
+) -> bool {
+    let _completion_guard = context
+        .session_completion
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+
+    if adapter.is_null()
+        || context.stopping.load(Ordering::Acquire)
+        || context.connection_generation.load(Ordering::Acquire) != generation
+    {
+        return false;
+    }
+
+    (unsafe {
+        custom_vehicle_adapter_complete_asset(
+            adapter,
+            asset_type,
+            checksum,
+            bytes.as_ptr(),
+            bytes.len(),
+        )
+    }) != 0
 }
 
 fn matching_txd_model_ids(
@@ -2236,7 +3705,10 @@ fn enqueue_verified_txd_load(
 
     let byte_count = bytes.len();
     let retained_bytes = Arc::new(bytes);
-    let request_generation = context.connection_generation.load(Ordering::Acquire);
+    let request_generation = job.connection_generation;
+    if context.connection_generation.load(Ordering::Acquire) != request_generation {
+        return false;
+    }
     let mut queue = context
         .txd_load_queue
         .lock()
@@ -2261,16 +3733,14 @@ fn enqueue_verified_txd_load(
         if pending_models.is_empty() {
             drop(queue);
             let adapter = context.adapter();
-            return !adapter.is_null()
-                && unsafe {
-                    custom_vehicle_adapter_complete_asset(
-                        adapter,
-                        ASSET_TYPE_TXD,
-                        job.checksum,
-                        retained_bytes.as_ptr(),
-                        retained_bytes.len(),
-                    )
-                } != 0;
+            return complete_asset_for_generation(
+                context,
+                request_generation,
+                adapter,
+                ASSET_TYPE_TXD,
+                job.checksum,
+                retained_bytes.as_slice(),
+            );
         }
 
         if queue.contains_checksum(job.checksum, request_generation) {
@@ -2292,6 +3762,110 @@ fn enqueue_verified_txd_load(
 
         let (next_queue, _) = context
             .txd_load_queue_changed
+            .wait_timeout(queue, Duration::from_millis(100))
+            .unwrap_or_else(|error| error.into_inner());
+        queue = next_queue;
+    }
+}
+
+fn matching_dff_model_ids(
+    adapter: *mut CustomVehicleAdapter,
+    checksum: u32,
+    expected_size: u32,
+) -> Vec<i32> {
+    if adapter.is_null() {
+        return Vec::new();
+    }
+
+    let model_count = unsafe { custom_vehicle_adapter_model_count(adapter) };
+    let mut model_ids = Vec::new();
+    for index in 0..model_count {
+        let mut model = CustomVehicleModelRequestV1::default();
+        if unsafe { custom_vehicle_adapter_copy_model(adapter, index, &mut model) } != 1 {
+            continue;
+        }
+        if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
+            .contains(&model.new_id)
+            || model.dff_checksum != checksum
+            || model.dff_size != expected_size
+        {
+            continue;
+        }
+        model_ids.push(model.new_id);
+    }
+
+    model_ids.sort_unstable();
+    model_ids.dedup();
+    model_ids
+}
+
+fn enqueue_verified_dff_load(
+    context: &BridgeContext,
+    job: &DownloadJob,
+    retained_bytes: Arc<Vec<u8>>,
+    model_ids: Vec<i32>,
+) -> bool {
+    if job.asset_type != ASSET_TYPE_DFF
+        || job.expected_size == 0
+        || retained_bytes.len() != job.expected_size as usize
+        || model_ids.is_empty()
+        || !context.native_tick_registered.load(Ordering::Acquire)
+        || context.stopping.load(Ordering::Acquire)
+    {
+        return false;
+    }
+
+    let byte_count = retained_bytes.len();
+    let generation = job.connection_generation;
+    if context.connection_generation.load(Ordering::Acquire) != generation {
+        return false;
+    }
+    let mut queue = context
+        .dff_load_queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+
+    loop {
+        if context.stopping.load(Ordering::Acquire)
+            || context.connection_generation.load(Ordering::Acquire) != generation
+        {
+            return false;
+        }
+
+        if queue.assets.iter().any(|asset| {
+            asset.checksum == job.checksum
+                && asset.expected_size == job.expected_size
+                && asset.connection_generation == generation
+        }) {
+            queue.enqueue(PendingDffAsset {
+                checksum: job.checksum,
+                expected_size: job.expected_size,
+                connection_generation: generation,
+                bytes: Arc::clone(&retained_bytes),
+                model_ids: model_ids.clone(),
+                attached_model_ids: Vec::new(),
+            });
+            drop(queue);
+            context.dff_load_queue_changed.notify_all();
+            return true;
+        }
+
+        if queue.has_capacity_for(byte_count) {
+            queue.enqueue(PendingDffAsset {
+                checksum: job.checksum,
+                expected_size: job.expected_size,
+                connection_generation: generation,
+                bytes: retained_bytes,
+                model_ids,
+                attached_model_ids: Vec::new(),
+            });
+            drop(queue);
+            context.dff_load_queue_changed.notify_all();
+            return true;
+        }
+
+        let (next_queue, _) = context
+            .dff_load_queue_changed
             .wait_timeout(queue, Duration::from_millis(100))
             .unwrap_or_else(|error| error.into_inner());
         queue = next_queue;
@@ -2458,19 +4032,45 @@ fn download_worker(
                                         completed = true;
                                         break;
                                     }
-                                } else if job.asset_type == ASSET_TYPE_DFF
-                                    && unsafe {
-                                        custom_vehicle_adapter_complete_asset(
+                                } else if job.asset_type == ASSET_TYPE_DFF {
+                                    // Retain the verified DFF bytes before RPC 226;
+                                    // the native model lifecycle consumes them only
+                                    // from the verified game-thread callback.
+                                    let model_ids = matching_dff_model_ids(
+                                        adapter,
+                                        job.checksum,
+                                        job.expected_size,
+                                    );
+                                    let retained_bytes = Arc::new(bytes);
+                                    if enqueue_verified_dff_load(
+                                        &context,
+                                        &job,
+                                        Arc::clone(&retained_bytes),
+                                        model_ids,
+                                    ) {
+                                        let acknowledged = complete_asset_for_generation(
+                                            &context,
+                                            job.connection_generation,
                                             adapter,
-                                            job.asset_type,
+                                            ASSET_TYPE_DFF,
                                             job.checksum,
-                                            bytes.as_ptr(),
-                                            bytes.len(),
-                                        )
-                                    } != 0
-                                {
-                                    completed = true;
-                                    break;
+                                            retained_bytes.as_slice(),
+                                        );
+                                        if acknowledged {
+                                            completed = true;
+                                            break;
+                                        }
+
+                                        let generation = context
+                                            .connection_generation
+                                            .load(Ordering::Acquire);
+                                        context
+                                            .dff_load_queue
+                                            .lock()
+                                            .unwrap_or_else(|error| error.into_inner())
+                                            .remove_asset(job.checksum, generation);
+                                        context.dff_load_queue_changed.notify_all();
+                                    }
                                 }
                             }
                         }
@@ -2785,14 +4385,16 @@ fn stop_workers(
 ) {
     context.stopping.store(true, Ordering::Release);
     context.txd_load_queue_changed.notify_all();
+    context.dff_load_queue_changed.notify_all();
     let _ = context.outgoing.send(WorkerMessage::Shutdown);
     let _ = context.downloads.send(WorkerMessage::Shutdown);
     for worker in workers {
         let _ = worker.join();
     }
 
-    // No registry slot may survive normal teardown. The shutdown guard checks
-    // that the registry is empty before this point.
+    // No native model-info clone or TXD registry slot may survive normal
+    // teardown. The shutdown guard checks both owners are empty first.
+    let _ = destroy_empty_vehicle_model_backend(context);
     let _ = destroy_empty_txd_slot_registry(context);
 
     let adapter = context.adapter.swap(ptr::null_mut(), Ordering::AcqRel);
@@ -2840,6 +4442,7 @@ fn cleanup_context(
 ) {
     context.stopping.store(true, Ordering::Release);
     context.txd_load_queue_changed.notify_all();
+    context.dff_load_queue_changed.notify_all();
     if let Err(native_tick) = drain_native_game_tick(native_tick) {
         // Retain the context and callback registration if an in-flight game tick
         // could not be drained. Freeing user_data here would create a use-after-free.
@@ -2856,6 +4459,15 @@ fn cleanup_context(
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.context = Some(Arc::clone(context));
         state.subscriptions = subscriptions;
+        state.workers = workers;
+        state.native_tick = None;
+        return;
+    }
+
+    if !destroy_empty_vehicle_model_backend(context) {
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        state.context = Some(Arc::clone(context));
+        state.subscriptions = Vec::new();
         state.workers = workers;
         state.native_tick = None;
         return;
@@ -2910,6 +4522,7 @@ pub extern "system" fn CustomVehicleWindows_Shutdown() -> BOOL {
     };
     context.stopping.store(true, Ordering::Release);
     context.txd_load_queue_changed.notify_all();
+    context.dff_load_queue_changed.notify_all();
 
     if let Err(native_tick) = drain_native_game_tick(native_tick) {
         // Keep the callback context alive when a game-thread callback is still in flight.
@@ -2926,6 +4539,15 @@ pub extern "system" fn CustomVehicleWindows_Shutdown() -> BOOL {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.context = Some(context);
         state.subscriptions = subscriptions;
+        state.workers = workers;
+        state.native_tick = None;
+        return 0;
+    }
+
+    if !destroy_empty_vehicle_model_backend(&context) {
+        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        state.context = Some(context);
+        state.subscriptions = Vec::new();
         state.workers = workers;
         state.native_tick = None;
         return 0;
@@ -3026,6 +4648,80 @@ pub extern "system" fn CustomVehicleWindows_PendingVehicleModelIdOnGameThread() 
         .as_ref()
         .map(|context| context.pending_vehicle_native_model_id_on_game_thread.load(Ordering::Acquire))
         .unwrap_or(-1)
+}
+
+/// Returns the read-only live-vehicle model-swap preflight status.
+/// 1 means dispatch/type/clone ownership checks passed; 0 means pending or
+/// incompatible; negative values report invalid input, unsafe memory, or
+/// native ownership mismatch. This function never changes the vehicle model.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleSwapPreflightStatusOnGameThread() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| {
+            context
+                .pending_vehicle_swap_preflight_status_on_game_thread
+                .load(Ordering::Acquire)
+        })
+        .unwrap_or(0)
+}
+
+/// Returns the exact GTA SA 1.0 US vehicle vtable address from the latest preflight.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleEntityVTableOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_entity_vtable_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the verified SetModelIndex function address; this is diagnostic only.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleSetModelIndexAddressOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_set_model_index_address_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the verified DeleteRwObject function address; this is diagnostic only.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleDeleteRwObjectAddressOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_delete_rw_object_address_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the matching CVehicleModelInfo vehicle type from the preflight, or -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleTypeOnGameThread() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_vehicle_type_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(-1)
+}
+
+/// Returns the verified dispatch family (0 unknown, 1 automobile, 2 bike,
+/// 3 boat, 4 train) from the latest read-only preflight.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleDispatchFamilyOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_dispatch_family_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
 }
 
 /// Queues a read-only CTxdPool/CStreamingInfo vacancy probe for the next game tick.
@@ -3436,6 +5132,9 @@ pub unsafe extern "system" fn CustomVehicleWindows_PopPendingVehicle(
         let Some(context) = state.context.as_ref() else {
             return -1;
         };
+        if context.native_tick_registered.load(Ordering::Acquire) {
+            return 0; // The integrated game-thread consumer owns this queue.
+        }
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
             return -1;
@@ -3452,6 +5151,9 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
     let Some(context) = state.context.as_ref() else {
         return 0;
     };
+    if context.native_tick_registered.load(Ordering::Acquire) {
+        return 0; // The integrated game-thread consumer owns this queue.
+    }
     let queue = context.pending_vehicle_queue();
     if queue.is_null() {
         return 0;
@@ -3463,18 +5165,41 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
-        normalize_native_txd_slot_vacancy, PendingTxdCleanup, PendingTxdLoadRequest,
-        TxdLoadOperationResult, TxdLoadQueueState, TxdSlotOperationKind,
+        queue_vehicle_removal, MAX_SAMP_VEHICLE_POOL_SIZE,
+        normalize_native_txd_slot_vacancy, DffLoadQueueState, PendingDffAsset,
+        PendingTxdCleanup, PendingTxdLoadRequest, TxdLoadOperationResult,
+        TxdLoadQueueState, TxdSlotOperationKind,
         TxdSlotOperationRequest, TxdSlotOperationResult, TxdSlotOperationState,
+        VehicleLifecycleState,
         MAX_PENDING_TXD_LOAD_BYTES, custom_vehicle_pending_vehicle_queue_cancel,
         custom_vehicle_pending_vehicle_queue_clear, custom_vehicle_pending_vehicle_queue_create,
         custom_vehicle_pending_vehicle_queue_destroy, custom_vehicle_pending_vehicle_queue_enqueue,
         custom_vehicle_pending_vehicle_queue_pop, custom_vehicle_pending_vehicle_queue_size,
         is_connection_termination_packet, is_custom_vehicle_rpc, read_verified_cache,
-        store_verified_cache, CustomVehicleStreamInVehicleV1, DownloadJob,
-        SampClientSdkClientVersion,
+        store_verified_cache, CustomVehicleModelRequestV1, CustomVehicleStreamInVehicleV1,
+        DownloadJob, SampClientSdkClientVersion,
     };
-    use std::{fs, sync::Arc};
+    use std::{collections::VecDeque, fs, sync::Arc};
+
+    #[test]
+    fn pending_vehicle_removal_queue_is_bounded_and_deduplicated() {
+        let mut queue = VecDeque::new();
+        assert!(queue_vehicle_removal(&mut queue, 17));
+        assert!(queue_vehicle_removal(&mut queue, 17));
+        assert_eq!(queue.len(), 1);
+        assert!(!queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE));
+        assert_eq!(queue.front(), Some(&17));
+
+        for vehicle_id in 0..MAX_SAMP_VEHICLE_POOL_SIZE {
+            let _ = queue_vehicle_removal(&mut queue, vehicle_id);
+        }
+        assert_eq!(queue.len(), usize::from(MAX_SAMP_VEHICLE_POOL_SIZE));
+        let full_len = queue.len();
+        // Re-enqueuing an existing ID succeeds without adding a duplicate.
+        assert!(queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE - 1));
+        assert_eq!(queue.len(), full_len);
+        // A new out-of-range ID is rejected once the queue is full.
+    }
 
     #[test]
     fn only_server_to_client_vehicle_rpcs_are_classified() {
@@ -3750,6 +5475,409 @@ mod tests {
     }
 
     #[test]
+    fn dff_load_queue_merges_models_and_releases_shared_buffer_after_all_attach() {
+        let mut queue = DffLoadQueueState::default();
+        let bytes = Arc::new(vec![0x10, 0, 0, 0, 4, 0, 0, 0]);
+        let request = PendingDffAsset {
+            checksum: 0xAABBCCDD,
+            expected_size: bytes.len() as u32,
+            connection_generation: 12,
+            bytes: Arc::clone(&bytes),
+            model_ids: vec![30_123],
+            attached_model_ids: Vec::new(),
+        };
+
+        queue.enqueue(request);
+        assert_eq!(queue.buffered_bytes, 8);
+        assert!(queue.contains_asset_for_model(
+            &CustomVehicleModelRequestV1 {
+                new_id: 30_123,
+                dff_checksum: 0xAABBCCDD,
+                dff_size: 8,
+                ..CustomVehicleModelRequestV1::default()
+            },
+            12
+        ));
+
+        queue.enqueue(PendingDffAsset {
+            checksum: 0xAABBCCDD,
+            expected_size: 8,
+            connection_generation: 12,
+            bytes: Arc::clone(&bytes),
+            model_ids: vec![30_124],
+            attached_model_ids: Vec::new(),
+        });
+        assert_eq!(queue.assets.len(), 1);
+        assert_eq!(queue.assets[0].model_ids, vec![30_123, 30_124]);
+        assert_eq!(queue.buffered_bytes, 8);
+
+        queue.mark_attached(0xAABBCCDD, 12, 30_123);
+        assert_eq!(queue.assets.len(), 1);
+        assert!(queue.bytes_for_model(
+            &CustomVehicleModelRequestV1 {
+                new_id: 30_124,
+                dff_checksum: 0xAABBCCDD,
+                dff_size: 8,
+                ..CustomVehicleModelRequestV1::default()
+            },
+            12
+        ).is_some());
+
+        queue.mark_attached(0xAABBCCDD, 12, 30_124);
+        assert!(queue.assets.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+        // A local Arc can outlive queue removal until the native stream call returns.
+        assert_eq!(bytes.len(), 8);
+    }
+
+    #[test]
+    fn txd_session_reset_schedules_completed_and_partially_loaded_models() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.record_loaded_models(&[30_611, 30_612]);
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0xA1B2C3D4,
+            expected_size: 4,
+            connection_generation: 44,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: VecDeque::from([30_612, 30_613]),
+            loaded_model_ids: vec![30_612, 30_613],
+        });
+
+        queue.clear_waiting_for_lifecycle();
+
+        assert!(queue.requests.is_empty());
+        assert!(queue.loaded_models.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+        // Partially loaded transfer owners are cleaned first in request order;
+        // the remaining resident model is appended afterwards.
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_612,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_613,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_611,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(queue.take_cleanup(), None);
+    }
+
+    #[test]
+    fn dff_load_queue_rejects_bytes_from_a_previous_connection_generation() {
+        let mut queue = DffLoadQueueState::default();
+        queue.enqueue(PendingDffAsset {
+            checksum: 0x55667788,
+            expected_size: 8,
+            connection_generation: 21,
+            bytes: Arc::new(vec![0x10, 0, 0, 0, 4, 0, 0, 0]),
+            model_ids: vec![30_401],
+            attached_model_ids: Vec::new(),
+        });
+        let model = CustomVehicleModelRequestV1 {
+            new_id: 30_401,
+            dff_checksum: 0x55667788,
+            dff_size: 8,
+            ..CustomVehicleModelRequestV1::default()
+        };
+
+        assert!(queue.bytes_for_model(&model, 21).is_some());
+        assert!(queue.bytes_for_model(&model, 22).is_none());
+    }
+
+    #[test]
+    fn lifecycle_retires_old_model_before_registering_replacement_generation() {
+        let mut lifecycle = VehicleLifecycleState::default();
+        let old_generation = CustomVehicleModelRequestV1 {
+            model_type: 1,
+            base_id: 411,
+            new_id: 30_501,
+            dff_checksum: 0x1111_2222,
+            txd_checksum: 0x3333_4444,
+            dff_size: 100,
+            txd_size: 40,
+            ..CustomVehicleModelRequestV1::default()
+        };
+        let mut replacement_generation = old_generation;
+        replacement_generation.base_id = 415;
+        replacement_generation.dff_checksum = 0xAAAA_BBBB;
+        replacement_generation.txd_checksum = 0xCCCC_DDDD;
+
+        assert!(lifecycle.register_model(&old_generation));
+        lifecycle.mark_failed(30_501);
+        assert!(lifecycle.is_failed(30_501));
+
+        lifecycle.begin_retirement();
+        assert!(!lifecycle.is_failed(30_501));
+        assert!(lifecycle.has_pending_retirement());
+        assert_eq!(lifecycle.take_retiring(), Some(30_501));
+
+        lifecycle.requeue_retiring(30_501);
+        assert!(lifecycle.has_pending_retirement());
+        assert_eq!(lifecycle.take_retiring(), Some(30_501));
+        lifecycle.finish_retiring(30_501);
+        assert!(!lifecycle.has_pending_retirement());
+
+        // A changed manifest may be registered after the old generation's
+        // native TXD/model-info ownership has been completely retired.
+        assert!(lifecycle.register_model(&replacement_generation));
+        assert!(!lifecycle.is_failed(30_501));
+        assert!(!lifecycle.has_pending_retirement());
+
+        // Detect a same-ID replacement even before the C++ controller has
+        // allocated a model-info entry for the current manifest generation.
+        let mut third_generation = replacement_generation;
+        third_generation.dff_checksum = 0xDEAD_BEEF;
+        assert!(!lifecycle.register_model(&third_generation));
+        assert_eq!(lifecycle.take_retiring(), Some(30_501));
+        assert!(!lifecycle.register_model(&third_generation));
+        lifecycle.finish_retiring(30_501);
+        assert!(lifecycle.register_model(&third_generation));
+        assert!(lifecycle.register_model(&third_generation));
+        assert!(!lifecycle.has_pending_retirement());
+    }
+
+    #[test]
+    fn dff_load_queue_failure_drops_only_failed_model_reference() {
+        let mut queue = DffLoadQueueState::default();
+        queue.enqueue(PendingDffAsset {
+            checksum: 0x11223344,
+            expected_size: 4,
+            connection_generation: 3,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_201, 30_202],
+            attached_model_ids: Vec::new(),
+        });
+
+        queue.mark_attached(0x11223344, 3, 30_201);
+        queue.mark_failed(30_202);
+
+        assert!(queue.failed_for_model(30_202));
+        assert!(queue.assets.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+    }
+
+    #[test]
+    fn dff_load_queue_reset_releases_buffers_and_failed_model_state() {
+        let mut queue = DffLoadQueueState::default();
+        queue.enqueue(PendingDffAsset {
+            checksum: 0x12345678,
+            expected_size: 4,
+            connection_generation: 9,
+            bytes: Arc::new(vec![4, 3, 2, 1]),
+            model_ids: vec![30_301],
+            attached_model_ids: Vec::new(),
+        });
+        queue.mark_failed(30_302);
+
+        queue.clear_waiting();
+        assert!(queue.assets.is_empty());
+        assert_eq!(queue.buffered_bytes, 0);
+        assert!(!queue.failed_for_model(30_302));
+    }
+
+    #[test]
+    fn txd_load_queue_retains_buffers_until_native_processing_finishes() {
+        let mut queue = TxdLoadQueueState::default();
+        let request = PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_123, 30_124].into(),
+            loaded_model_ids: Vec::new(),
+        };
+
+        assert!(queue.has_capacity_for(request.bytes.len()));
+        queue.enqueue(request);
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(queue.buffered_bytes, 4);
+
+        let mut active = queue.take().expect("queued request should be taken");
+        assert_eq!(queue.pending_count(), 1);
+        assert!(queue.processing);
+        assert_eq!(queue.active_checksum, Some((0x1234, 7)));
+
+        active.model_ids.pop_front();
+        queue.finish(
+            active,
+            true,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_123,
+                status: 1,
+                txd_pool_slot: 17,
+                txd_resource_id: 20_017,
+            },
+        );
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(queue.buffered_bytes, 4);
+        assert!(!queue.processing);
+
+        let finished = queue.take().expect("requeued request should remain available");
+        queue.finish(
+            finished,
+            false,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_124,
+                status: 1,
+                txd_pool_slot: 18,
+                txd_resource_id: 20_018,
+            },
+        );
+        assert_eq!(queue.pending_count(), 0);
+        assert_eq!(queue.buffered_bytes, 0);
+        assert_eq!(queue.result.unwrap().custom_model_id, 30_124);
+    }
+
+    #[test]
+    fn txd_load_queue_accepts_replay_while_previous_completion_is_active() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_123].into(),
+            loaded_model_ids: Vec::new(),
+        });
+
+        let active = queue.take().expect("first TXD request should become active");
+        assert!(queue.processing);
+        assert_eq!(queue.active_checksum, Some((0x1234, 7)));
+
+        // Completion is being sent, but its buffer remains counted until finish.
+        queue.allow_next_transfer();
+        assert!(queue.processing);
+        assert_eq!(queue.buffered_bytes, 4);
+        assert!(!queue.contains_checksum(0x1234, 7));
+
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_124].into(),
+            loaded_model_ids: Vec::new(),
+        });
+        assert_eq!(queue.pending_count(), 2);
+        assert!(queue.contains_checksum(0x1234, 7));
+        assert_eq!(queue.buffered_bytes, 8);
+
+        queue.finish(
+            active,
+            false,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_123,
+                status: 1,
+                txd_pool_slot: 17,
+                txd_resource_id: 20_017,
+            },
+        );
+        assert_eq!(queue.pending_count(), 1);
+        assert_eq!(queue.buffered_bytes, 4);
+
+        let replay = queue.take().expect("late replay must remain queued");
+        assert_eq!(replay.model_ids.front(), Some(&30_124));
+        queue.finish(
+            replay,
+            false,
+            TxdLoadOperationResult {
+                checksum: 0x1234,
+                custom_model_id: 30_124,
+                status: 1,
+                txd_pool_slot: 18,
+                txd_resource_id: 20_018,
+            },
+        );
+        assert_eq!(queue.pending_count(), 0);
+        assert_eq!(queue.buffered_bytes, 0);
+    }
+
+    #[test]
+    fn txd_load_queue_deduplicates_only_within_the_same_session() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.active_checksum = Some((0x1234, 7));
+        assert!(queue.contains_checksum(0x1234, 7));
+        assert!(!queue.contains_checksum(0x1234, 8));
+
+        queue.requests.push_back(PendingTxdLoadRequest {
+            checksum: 0x5678,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_123].into(),
+            loaded_model_ids: Vec::new(),
+        });
+        assert!(queue.contains_checksum(0x5678, 7));
+        assert!(!queue.contains_checksum(0x5678, 8));
+    }
+
+    #[test]
+    fn txd_load_queue_session_reset_schedules_loaded_models_for_cleanup() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.record_loaded_models(&[30_123, 30_124, 30_123]);
+        queue.enqueue(PendingTxdLoadRequest {
+            checksum: 0x1234,
+            expected_size: 4,
+            connection_generation: 7,
+            bytes: Arc::new(vec![1, 2, 3, 4]),
+            model_ids: vec![30_126].into(),
+            loaded_model_ids: vec![30_125],
+        });
+
+        queue.clear_waiting_for_lifecycle();
+        assert!(queue.requests.is_empty());
+        assert!(queue.loaded_models.is_empty());
+        assert_eq!(queue.cleanup_requests.len(), 3);
+        // A partially loaded request is queued first because its TXDs were
+        // not yet published as fully completed when the session reset arrived.
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_125,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_123,
+                native_teardown_complete: false,
+            })
+        );
+        assert_eq!(
+            queue.take_cleanup(),
+            Some(PendingTxdCleanup {
+                custom_model_id: 30_124,
+                native_teardown_complete: false,
+            })
+        );
+        assert!(!queue.has_pending_work());
+    }
+
+    #[test]
+    fn txd_load_queue_enforces_aggregate_buffer_budget() {
+        let mut queue = TxdLoadQueueState::default();
+        queue.buffered_bytes = MAX_PENDING_TXD_LOAD_BYTES;
+        assert!(!queue.has_capacity_for(1));
+        assert!(queue.has_capacity_for(0));
+    }
+
+    #[test]
     fn network_hook_support_covers_all_recognized_sa_mp_profiles() {
         for version in [
             SampClientSdkClientVersion::R1,
@@ -3883,6 +6011,7 @@ mod tests {
             asset_type: 1,
             checksum: crc32(bytes),
             expected_size: bytes.len() as u32,
+            connection_generation: 0,
             url: "https://example.test/model.dff".to_owned(),
         };
 
