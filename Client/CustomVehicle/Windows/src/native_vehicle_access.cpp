@@ -2260,6 +2260,30 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
         return 0; // Never replace a vehicle that has changed since the RPC was queued.
     }
 
+    // Re-run the complete read-only preflight inside the mutating API. The Rust
+    // caller's earlier diagnostic snapshot is not an authorization to mutate:
+    // ownership, vehicle type, pool generation, and live dispatch must still pass.
+    std::uint32_t preflight_entity_vtable = 0u;
+    std::uint32_t preflight_set_model_index_address = 0u;
+    std::uint32_t preflight_delete_rw_object_address = 0u;
+    std::int32_t preflight_vehicle_type = -1;
+    std::uint8_t preflight_dispatch_family = 0u;
+    const auto preflight_status =
+        custom_vehicle_windows_native_preflight_vehicle_model_swap(
+            gta_vehicle_handle,
+            expected_base_model_id,
+            custom_model_id,
+            native_model_slot,
+            &preflight_entity_vtable,
+            &preflight_set_model_index_address,
+            &preflight_delete_rw_object_address,
+            &preflight_vehicle_type,
+            &preflight_dispatch_family);
+    if (preflight_status != 1)
+    {
+        return preflight_status == 0 ? -4 : preflight_status;
+    }
+
     std::uintptr_t vtable = 0u;
     if (!isCommittedReadableRange(vehicle, sizeof(vtable)))
     {
@@ -2298,11 +2322,14 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
         &live_delete_rw_object_address,
         reinterpret_cast<const void*>(vtable + DeleteRwObjectSlotOffset),
         sizeof(live_delete_rw_object_address));
-    if (live_set_model_index_address != set_model_index_address
+    if (vtable != preflight_entity_vtable
+        || live_set_model_index_address != set_model_index_address
+        || live_set_model_index_address != preflight_set_model_index_address
         || live_delete_rw_object_address
-            != custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)
+            != custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress
+        || live_delete_rw_object_address != preflight_delete_rw_object_address)
     {
-        return -4; // Live slot 5/8 no longer matches the pinned class profile.
+        return -4; // The entity or live slot 5/8 changed after preflight.
     }
 
     using DeleteRwObjectFunction = void (__thiscall*)(void*);
