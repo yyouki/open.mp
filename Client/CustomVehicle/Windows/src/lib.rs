@@ -3509,6 +3509,7 @@ fn vehicle_swap_preflight_allows_binding(
     native_model_slot: i32,
 ) -> bool {
     native_model_slot >= FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT
+        && native_model_slot <= LAST_VEHICLE_MODEL_INFO_SLOT
         && (preflight_status == 1 || current_model_id == native_model_slot)
 }
 
@@ -5251,6 +5252,11 @@ mod tests {
             1,
             411,
             FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT - 1,
+        ));
+        assert!(!vehicle_swap_preflight_allows_binding(
+            1,
+            411,
+            LAST_VEHICLE_MODEL_INFO_SLOT + 1,
         ));
     }
 
