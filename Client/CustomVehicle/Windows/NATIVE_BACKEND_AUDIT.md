@@ -15,11 +15,34 @@ Unknown profiles must fail closed.
 
 ## Current integration boundary
 
-The current ASI handles capability negotiation, asset downloads, integrity
-validation, RPC 164/165 interception, and the copied handoff queue. The optional
-game-thread callback currently verifies that the corresponding GTA entity
-exists; it does not pop the queue, allocate a native model, parse RenderWare
-assets, attach a clump, or mutate a vehicle.
+The Windows x86 ASI now contains an integrated source-level native pipeline
+for the exact GTA SA 1.0 US executable profile above. The network adapter
+supports the six legacy client builds listed in
+[`README.md`](README.md), but that compatibility is limited to the documented
+packet/RPC hook profiles; SA-MP 0.3.DL artwork traffic remains untouched.
+
+On the verified native game-thread callback, the adapter now:
+- processes pending TXD and DFF lifecycle work using verified in-memory buffers;
+- allocates and retires native model-info / TXD resources through generation-
+  aware registries and guarded pool operations;
+- attaches DFF clumps and performs ordered native cleanup;
+- consumes queued RPC 164 stream-in and RPC 165 removal work;
+- validates generation-tagged GTA vehicle handles and concrete vtables before
+  invoking the class-specific model setter; and
+- retains model-slot leases until native entity/resource cleanup is confirmed.
+
+The mutating setter repeats its full live preflight immediately before changing
+the vehicle. Unknown or third-party vtables, stale handles, unsupported game
+executables, and failed lifecycle states are rejected. The R2 and R4-2 client
+profiles remain network/download-only because they do not expose the verified
+native game-state reader required by the current callback.
+
+This describes the code path and compile/CI coverage, not a completed in-game
+validation. Collision behavior, rendering across representative vehicle
+classes, DFFs with and without embedded collision, stream-in/stream-out under
+load, and repeated connect/disconnect cycles still require testing in GTA SA
+1.0 US with supported SA-MP clients. No native renderer is implemented here
+for other GTA executables, Windows x64, Android/AML, or other operating systems.
 
 The pinned `modkit-sdk` service supplies a callback-scoped game-thread token,
 `SampPoolService::vehicle_handle`, and `GtaSaService::entity_exists`. The
