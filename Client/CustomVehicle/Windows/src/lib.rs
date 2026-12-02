@@ -54,6 +54,7 @@ const RPC_WORLD_VEHICLE_REMOVE: u8 = 165;
 const RPC_CLIENT_SUPPORTS_VEHICLES: u8 = 221;
 const RPC_INIT_GAME: u8 = 139;
 const STREAM_IN_VEHICLE_BITS: usize = 63 * 8;
+const MAX_SAMP_VEHICLE_POOL_SIZE: u16 = 2_000;
 const MIN_CUSTOM_VEHICLE_MODEL_ID: i32 = 30_001;
 const MAX_CUSTOM_VEHICLE_MODEL_ID: i32 = 32_767;
 const NATIVE_TXD_SLOT_RETIRING: i32 = -9;
@@ -3307,6 +3308,20 @@ fn handle_world_vehicle_add(
     SampClientSdkHookAction::Continue
 }
 
+fn queue_vehicle_removal(queue: &mut VecDeque<u16>, vehicle_id: u16) -> bool {
+    if vehicle_id >= MAX_SAMP_VEHICLE_POOL_SIZE {
+        return false;
+    }
+    if queue.contains(&vehicle_id) {
+        return true;
+    }
+    if queue.len() >= usize::from(MAX_SAMP_VEHICLE_POOL_SIZE) {
+        return false;
+    }
+    queue.push_back(vehicle_id);
+    true
+}
+
 fn handle_world_vehicle_remove(
     context: &BridgeContext,
     event: &mut samp_client_sdk::events::Event<'_>,
@@ -3325,9 +3340,7 @@ fn handle_world_vehicle_remove(
                     .pending_vehicle_removals
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if !removals.contains(&vehicle_id) {
-                    removals.push_back(vehicle_id);
-                }
+                let _ = queue_vehicle_removal(&mut removals, vehicle_id);
             }
         }
     }
@@ -4904,6 +4917,7 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
+        queue_vehicle_removal, MAX_SAMP_VEHICLE_POOL_SIZE,
         normalize_native_txd_slot_vacancy, DffLoadQueueState, PendingDffAsset,
         PendingTxdCleanup, PendingTxdLoadRequest, TxdLoadOperationResult,
         TxdLoadQueueState, TxdSlotOperationKind,
@@ -4918,6 +4932,22 @@ mod tests {
         DownloadJob, SampClientSdkClientVersion,
     };
     use std::{collections::VecDeque, fs, sync::Arc};
+
+    #[test]
+    fn pending_vehicle_removal_queue_is_bounded_and_deduplicated() {
+        let mut queue = VecDeque::new();
+        assert!(queue_vehicle_removal(&mut queue, 17));
+        assert!(queue_vehicle_removal(&mut queue, 17));
+        assert_eq!(queue.len(), 1);
+        assert!(!queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE));
+        assert_eq!(queue.front(), Some(&17));
+
+        for vehicle_id in 0..MAX_SAMP_VEHICLE_POOL_SIZE {
+            let _ = queue_vehicle_removal(&mut queue, vehicle_id);
+        }
+        assert!(queue.len() <= usize::from(MAX_SAMP_VEHICLE_POOL_SIZE));
+        assert!(!queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE - 1));
+    }
 
     #[test]
     fn only_server_to_client_vehicle_rpcs_are_classified() {
