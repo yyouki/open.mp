@@ -1015,6 +1015,7 @@ struct BridgeContext {
     session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     pending_vehicle_removals: Mutex<VecDeque<u16>>,
+    bound_vehicle_ids: Mutex<Vec<u16>>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
     txd_load_queue: Mutex<TxdLoadQueueState>,
@@ -2428,10 +2429,18 @@ impl BridgeContext {
         if !queue.is_null() {
             unsafe { custom_vehicle_pending_vehicle_queue_clear(queue) };
         }
-        self.pending_vehicle_removals
+        let bound_ids = self
+            .bound_vehicle_ids
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clear();
+            .clone();
+        let mut removals = self
+            .pending_vehicle_removals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for vehicle_id in bound_ids {
+            let _ = queue_vehicle_removal(&mut removals, vehicle_id);
+        }
         self.pending_vehicle_count_on_game_thread
             .store(0, Ordering::Release);
         self.clear_pending_vehicle_probe();
@@ -3009,6 +3018,7 @@ fn initialize() {
         session_completion: Mutex::new(()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
         pending_vehicle_removals: Mutex::new(VecDeque::new()),
+        bound_vehicle_ids: Mutex::new(Vec::new()),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
         txd_load_queue: Mutex::new(TxdLoadQueueState::default()),
