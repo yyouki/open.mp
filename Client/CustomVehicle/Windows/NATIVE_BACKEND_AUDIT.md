@@ -340,7 +340,12 @@ references that slot.
 The Windows native helper accepts only the pinned GTA SA 1.0 US x86 profile,
 an entity resolved through `CPools::GetVehicle`, the expected stock base model,
 and a custom model-info clone still owned by this backend with its DFF clump
-attached. It reads the object's vtable pointer and rejects any value outside
+attached. The SDK vehicle handle is a generation-tagged GTA `CPool` reference,
+not a raw slot index: the helper extracts the slot index from the high bits and
+requires the low-byte generation/state to exactly match the current pool entry
+before calling `CPools::GetVehicle`. The Rust binding record retains that exact
+old handle so a reused SA-MP vehicle ID cannot make cleanup inspect a new entity
+in place of the one that originally acquired the lease. It reads the object's vtable pointer and rejects any value outside
 the exact GTA vehicle vtable whitelist. The dispatch table maps:
 
 | GTA vehicle class/vtable family | `SetModelIndex` entry |
