@@ -8,6 +8,7 @@
 #include <gta_sa_vehicle_model_info_layout.hpp>
 #include <custom_vehicle_windows_txd_pool.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdio>
