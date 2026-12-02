@@ -4931,6 +4931,9 @@ pub unsafe extern "system" fn CustomVehicleWindows_PopPendingVehicle(
         let Some(context) = state.context.as_ref() else {
             return -1;
         };
+        if context.native_tick_registered.load(Ordering::Acquire) {
+            return 0; // The integrated game-thread consumer owns this queue.
+        }
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
             return -1;
@@ -4947,6 +4950,9 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
     let Some(context) = state.context.as_ref() else {
         return 0;
     };
+    if context.native_tick_registered.load(Ordering::Acquire) {
+        return 0; // The integrated game-thread consumer owns this queue.
+    }
     let queue = context.pending_vehicle_queue();
     if queue.is_null() {
         return 0;
