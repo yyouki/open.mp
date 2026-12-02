@@ -74,8 +74,9 @@ typedef struct custom_vehicle_android_client_identity {
  * For vehicle stream-in RPC 164, the host must provide at least
  * CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE writable bytes: the shared
  * adapter rewrites the custom model ID to its compatible base vehicle ID.
- * The host must validate replacement_size <= replacement_capacity before
- * using the replacement. Input and replacement sizes are capped at 1 MiB.
+ * The host must reject input payloads or replacement capacities larger than
+ * CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES, and validate that a replacement
+ * size is non-zero and no larger than both its buffer capacity and this limit.
  */
 typedef int32_t (*custom_vehicle_android_rpc_handler)(
     void* user_data,
@@ -150,7 +151,7 @@ typedef int32_t (*custom_vehicle_android_get_host_api_fn)(
 /*
  * The multiplayer host must export this C symbol with default visibility,
  * support caller_struct_size, and set out_api.struct_size to the number of
- * initialized bytes. ABI v2 requires the complete structure above.
+ * initialized bytes. ABI v3 requires the complete structure above.
  */
 #if defined(__GNUC__) || defined(__clang__)
 #define CUSTOM_VEHICLE_ANDROID_HOST_EXPORT __attribute__((visibility("default")))
