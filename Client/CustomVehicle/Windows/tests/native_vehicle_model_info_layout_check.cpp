@@ -127,6 +127,11 @@ static_assert(rejectsWrongVtable());
 namespace
 {
 using custom_vehicle::gta_sa::vehicle::resolveSetModelIndexFunction;
+using custom_vehicle::gta_sa::vehicle::vehiclePoolIndexFromReference;
+using custom_vehicle::gta_sa::vehicle::vehiclePoolStateFromReference;
+
+static_assert(vehiclePoolIndexFromReference(0x00012345) == 0x123u);
+static_assert(vehiclePoolStateFromReference(0x00012345) == 0x45u);
 using namespace custom_vehicle::gta_sa::vehicle;
 
 static_assert(resolveSetModelIndexFunction(VehicleVtableAddress) == VehicleSetModelIndexAddress);
