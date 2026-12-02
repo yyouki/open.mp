@@ -366,6 +366,52 @@ The pinned MTA implementation demonstrates reading a DFF from a memory buffer:
    plugin's current-model context and the common-vehicle-TXD state before
    parsing; restore both contexts on success and failure.
 
+The reverse-engineered GTA SA 1.0 US `CFileLoader::LoadClumpFile(stream, modelIndex)`
+path at `0x5372D0` confirms the complete vehicle-specific sequence:
+
+1. Resolve the already-published `CClumpModelInfo` from the native model slot
+   and determine whether it is `MODEL_INFO_VEHICLE`.
+2. For vehicles, call `CCollisionPlugin::SetModelInfo(modelInfo)`
+   (`0x41B350`) and `CVehicleModelInfo::UseCommonVehicleTexDicationary()`
+   before parsing. The latter saves the active RenderWare texture-find callback
+   and installs the common-vehicle callback, including vehicle/remap texture
+   lookup behavior.
+3. Call `RpClumpStreamRead` (`0x74B420`) while both contexts are active.
+   The clump collision plugin stream callback (`0x41B1D0`) obtains its target
+   through `CCollisionPlugin::ms_currentModel` and can install a newly read
+   `CColModel` on that object.
+4. Restore the collision context with `SetModelInfo(nullptr)` and restore the
+   previous texture-find callback with `StopUsingCommonVehicleTexDicationary()`
+   immediately after the read, including when the read returns null.
+5. Only after a non-null clump is returned, call the vehicle model-info's
+   virtual `SetClump` path. On a vehicle this reaches
+   `CVehicleModelInfo::SetClump` (`0x4C95C0`), which creates the visual
+   structure and applies vehicle-specific callbacks, hierarchy IDs and
+   render pipelines.
+
+This is not optional scaffolding: parsing a vehicle DFF without the collision
+plugin context can direct embedded collision data to a null or stale
+`ms_currentModel`; omitting the common-vehicle texture callback changes how
+vehicle materials/remap textures resolve. A future memory-buffer DFF reader
+must scope both contexts with exception-/early-return-safe restoration and
+must not publish/attach the clump until the entire stream read succeeds.
+
+The server's protocol model IDs (`30001-32767`) are not native
+`CModelInfo` table indices. The pinned `CModelInfo::ms_modelInfoPtrs` table
+contains exactly 20,000 pointers at `0x00A9B0C8`, so direct indexing with a
+protocol ID would be out of bounds. The shared
+`VehicleModelSlotRegistry` deliberately maps those protocol IDs to a
+separate native model-info slot in `612-19999`, checking native vacancy before
+reservation. This model-info slot is also distinct from the TXD pool slot and
+the TXD streaming resource ID; the three namespaces must never be conflated.
+
+Source references for this confirmed load path:
+- [CFileLoader.cpp, LoadClumpFile](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/FileLoader.cpp)
+- [CollisionPlugin.cpp](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Plugins/CollisionPlugin/CollisionPlugin.cpp)
+- [VehicleModelInfo.cpp](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Models/VehicleModelInfo.cpp)
+- [ClumpModelInfo.cpp](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Models/ClumpModelInfo.cpp)
+- [ModelInfo.h](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Models/ModelInfo.h)
+
 The corresponding TXD chunk is `0x16`. The MTA reference
 [`CRenderWareSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CRenderWareSA.cpp)
 shows the buffer-backed TXD and DFF stream path. The project must implement
@@ -559,10 +605,11 @@ it does not provide a usable Android game-thread hook or native vehicle loader.
 
 ## Guarded in-memory TXD loader primitive
 
-The Windows x86 native layer now contains an internal memory-buffer TXD loader
-for slots created by this backend. It is **not yet wired to the Rust request
-queue or download worker**, so this addition does not automatically load
-downloaded model assets and does not enable vehicle rendering.
+The Windows x86 native layer contains an internal memory-buffer TXD loader
+for slots created by this backend. The Rust download worker now connects
+verified TXD assets to this helper through a bounded queue, but the integration
+still does not register GTA vehicle model-info, parse DFFs, attach clumps, or
+enable vehicle rendering.
 
 The helper accepts a model ID plus a caller-owned byte buffer and performs
 these checks on the verified GTA SA 1.0 US game thread:
@@ -611,7 +658,55 @@ loader reference is still held:
   teardown, it can remove the empty slot only after native vacancy checks pass.
 
 The caller's input buffer must remain stable and immutable until the function
-returns. The helper never stores the input pointer. The Rust API, verified
-download-cache handoff, model-info reference acquisition, and runtime GTA
-process testing remain outstanding; compile/CI success is not proof of runtime
-loader correctness.
+returns. The helper never stores the input pointer.
+
+### Verified download-to-game-thread handoff
+
+The Windows Rust adapter now connects the verified TXD cache to the native
+loader:
+
+1. The download worker validates exact file size and CRC32, writes the file
+   through the existing temporary-file/cache validation path, and matches the
+   TXD checksum and size against registered custom vehicle model manifests.
+2. It moves the verified byte vector into a bounded TXD-load queue. The queue
+   holds at most four transfer records and at most 512 MiB of retained buffers
+   in aggregate. Multiple model IDs referencing the same TXD checksum share
+   the same reference-counted byte buffer.
+3. The verified GTA game-thread callback processes at most one model's TXD per
+   tick. It finds or reserves that model's native TXD slot through the
+   TxdResourceSlotRegistry, calls
+   custom_vehicle_windows_native_load_txd_from_memory, and keeps the buffer
+   alive until the synchronous RenderWare stream is closed.
+4. RPC 226 (FinishDownload) is deferred until every model ID referencing that
+   TXD checksum has loaded successfully. Therefore the session's TXD
+   downloaded/acknowledged state cannot advance merely because the file was
+   written to disk.
+5. A native parser result that reports a partial dictionary is sent through
+   custom_vehicle_windows_native_abort_txd_memory_load. An empty failed slot
+   uses the narrow rollback helper. The Rust adapter releases the portable
+   mapping only after both the native pool and streaming record report vacancy.
+   If teardown cannot be proven, it retires the mapping and retains it rather
+   than making the slot reusable.
+6. On connection lifecycle reset, queued-but-not-active TXD buffers are
+   discarded. If an active load completes after the adapter session has ended,
+   the adapter rejects completion and the native loader reference is aborted;
+   cleanup failure leaves the mapping retired.
+7. Successfully acknowledged TXD models remain recorded as native
+   loader-owned resources until the multiplayer session ends. Disconnect and
+   reinitialization advance a session generation under the TXD queue lock,
+   invalidate stale active work, and schedule these loaded models for
+   game-thread abort/teardown. The cleanup queue retries incomplete teardown
+   without releasing the portable mapping. ASI shutdown remains blocked while
+   cleanup is pending or any TXD registry mapping remains reserved.
+
+CustomVehicleWindows_TxdLoadQueueSize and
+CustomVehicleWindows_TxdLoadOperationResult expose copied diagnostic state
+only; they never expose native pointers. The result status is 1 for loaded,
+2 for an idempotent already-loaded TXD, and negative for validation/profile/
+cleanup failures.
+
+The loader reference remains owned by the backend at this stage. It must not
+be released until the future model-info/clump implementation has acquired its
+own balanced native references. In-game GTA SA TXD parsing and teardown remain
+unverified runtime tests; Windows/portable/Android build success does not prove
+the native RenderWare path works in a running game process.

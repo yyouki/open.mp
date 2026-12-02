@@ -1855,6 +1855,86 @@ void testSessionDownloadLifecycle()
 	assert(!session.nextAssetRequest(request));
 }
 
+void testLateModelsRequeueSharedAssets()
+{
+	constexpr std::array<std::uint8_t, 9> dff = { '1','2','3','4','5','6','7','8','9' };
+	constexpr std::array<std::uint8_t, 4> txd = { 't','x','d','!' };
+	constexpr std::uint32_t dffCrc = 0xCBF43926u;
+	const std::uint32_t txdCrc = calculateCrc32(txd.data(), txd.size());
+
+	ClientSession session;
+	assert(session.beginNegotiation());
+	SessionError sessionError = SessionError::None;
+	DecodeError decodeError = DecodeError::None;
+	assert(session.acceptCapabilityAcknowledgement(
+		CapabilityHandshakeToken.data(), CapabilityHandshakeToken.size(), sessionError));
+
+	AssetRequest request;
+	AssetDownload download;
+	auto manifest = makeVehicleRequest(
+		dffCrc, txdCrc, static_cast<std::uint32_t>(dff.size()),
+		static_cast<std::uint32_t>(txd.size()), 0, 1, 30001);
+	assert(session.acceptModelManifest(manifest.data(), manifest.size(), decodeError, sessionError)
+		== ManifestDisposition::AcceptedVehicle);
+
+	// Register a second vehicle while the shared DFF is awaiting server ACK.
+	assert(session.nextAssetRequest(request));
+	assert(request.type == AssetType::Dff);
+	auto url = makeDownloadUrl(AssetType::Dff, dffCrc, "https://example.test/model.dff");
+	assert(session.acceptDownloadUrl(url.data(), url.size(), download, decodeError, sessionError));
+	assert(session.completeAsset(AssetType::Dff, dffCrc, dff.data(), dff.size(), sessionError));
+
+	manifest = makeVehicleRequest(
+		dffCrc, txdCrc, static_cast<std::uint32_t>(dff.size()),
+		static_cast<std::uint32_t>(txd.size()), 1, 2, 30002);
+	assert(session.acceptModelManifest(manifest.data(), manifest.size(), decodeError, sessionError)
+		== ManifestDisposition::AcceptedVehicle);
+
+	// The in-flight DFF is replayed after its first ACK so the downloader can
+	// include the late model ID in its matching-manifest scan.
+	assert(session.acceptDownloadAcknowledgement(nullptr, 0, sessionError));
+	assert(session.nextAssetRequest(request));
+	assert(request.type == AssetType::Dff);
+	url = makeDownloadUrl(AssetType::Dff, dffCrc, "https://example.test/model.dff");
+	assert(session.acceptDownloadUrl(url.data(), url.size(), download, decodeError, sessionError));
+	assert(session.completeAsset(AssetType::Dff, dffCrc, dff.data(), dff.size(), sessionError));
+	assert(session.acceptDownloadAcknowledgement(nullptr, 0, sessionError));
+
+	// Both models share one TXD transfer, now requested after both manifests exist.
+	assert(session.nextAssetRequest(request));
+	assert(request.type == AssetType::Txd);
+	url = makeDownloadUrl(AssetType::Txd, txdCrc, "https://example.test/model.txd");
+	assert(session.acceptDownloadUrl(url.data(), url.size(), download, decodeError, sessionError));
+	assert(session.completeAsset(AssetType::Txd, txdCrc, txd.data(), txd.size(), sessionError));
+	assert(session.acceptDownloadAcknowledgement(nullptr, 0, sessionError));
+	assert(session.isVehicleModelReady(30001));
+	assert(session.isVehicleModelReady(30002));
+
+	// A third model can arrive after the shared assets were already Complete.
+	// Both shared assets must become Queued again rather than falsely marking the
+	// new model ready from an earlier native TXD registration.
+	manifest = makeVehicleRequest(
+		dffCrc, txdCrc, static_cast<std::uint32_t>(dff.size()),
+		static_cast<std::uint32_t>(txd.size()), 2, 3, 30003);
+	assert(session.acceptModelManifest(manifest.data(), manifest.size(), decodeError, sessionError)
+		== ManifestDisposition::AcceptedVehicle);
+	assert(!session.isVehicleModelReady(30001));
+	assert(session.nextAssetRequest(request));
+	assert(request.type == AssetType::Dff);
+	url = makeDownloadUrl(AssetType::Dff, dffCrc, "https://example.test/model.dff");
+	assert(session.acceptDownloadUrl(url.data(), url.size(), download, decodeError, sessionError));
+	assert(session.completeAsset(AssetType::Dff, dffCrc, dff.data(), dff.size(), sessionError));
+	assert(session.acceptDownloadAcknowledgement(nullptr, 0, sessionError));
+	assert(session.nextAssetRequest(request));
+	assert(request.type == AssetType::Txd);
+	url = makeDownloadUrl(AssetType::Txd, txdCrc, "https://example.test/model.txd");
+	assert(session.acceptDownloadUrl(url.data(), url.size(), download, decodeError, sessionError));
+	assert(session.completeAsset(AssetType::Txd, txdCrc, txd.data(), txd.size(), sessionError));
+	assert(session.acceptDownloadAcknowledgement(nullptr, 0, sessionError));
+	assert(session.isVehicleModelReady(30003));
+	assert(!session.nextAssetRequest(request));
+}
+
 void testSessionRejectsMismatchedUrlAndCorruptFile()
 {
 	constexpr std::array<std::uint8_t, 4> dff = { 'd','f','f','!' };
@@ -2485,6 +2565,7 @@ int main()
 	testAssetCompletionEncoding();
 	testVehicleValidation();
 	testSessionDownloadLifecycle();
+	testLateModelsRequeueSharedAssets();
 	testSessionRejectsMismatchedUrlAndCorruptFile();
 	testManifestGrowthAndPoolUniqueness();
 	testNetworkAdapterFlow();

@@ -95,6 +95,27 @@ int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdSlotOperationResult(
 /* Current number of TXD pool slots held by the registry. */
 size_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdSlotRegistrySize(void);
 
+/*
+ * Diagnostics for verified TXD files waiting for native parsing. The queue
+ * includes the active item and is bounded by both item count and byte size.
+ */
+size_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdLoadQueueSize(void);
+
+/*
+ * Last TXD native-load result. Returns 1 when outputs are written, 0 when no
+ * result exists, and -1 for null output pointers.
+ *
+ * Status 1 = loaded; 2 = already loaded; negative values indicate registry,
+ * native profile, parser, or cleanup errors. A failed cleanup leaves its slot
+ * reserved/retired rather than allowing unsafe reuse.
+ */
+int32_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_TxdLoadOperationResult(
+    uint32_t* checksum,
+    int32_t* custom_model_id,
+    int32_t* status,
+    int32_t* txd_pool_slot,
+    int32_t* txd_resource_id);
+
 /* Returns the number of custom model records currently held by the adapter. */
 size_t CUSTOM_VEHICLE_WINDOWS_CALL CustomVehicleWindows_ModelCount(void);
 
