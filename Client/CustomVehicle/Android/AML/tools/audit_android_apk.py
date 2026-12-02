@@ -30,8 +30,10 @@ NO_INDEX = 0xFFFFFFFF
 RES_XML_TYPE = 0x0003
 RES_STRING_POOL_TYPE = 0x0001
 RES_XML_START_ELEMENT_TYPE = 0x0102
+TYPE_REFERENCE = 0x01
 TYPE_STRING = 0x03
 TYPE_INT_DEC = 0x10
+MAX_MANIFEST_SIZE = 1024 * 1024
 TYPE_INT_HEX = 0x11
 
 
@@ -127,7 +129,7 @@ def _typed_attribute_value(
     data: bytes,
     attribute_offset: int,
     strings: list[str],
-) -> str | int | bool | None:
+) -> str | int | bool | dict[str, int] | None:
     value_size = _read_uint(data, attribute_offset + 12, 2)
     reserved = _read_uint(data, attribute_offset + 14, 1)
     value_type = _read_uint(data, attribute_offset + 15, 1)
@@ -135,6 +137,9 @@ def _typed_attribute_value(
     if value_size < 8 or reserved != 0:
         raise ManifestParseError("invalid binary XML typed attribute value")
 
+    if value_type == TYPE_REFERENCE:
+        # Preserve the resource ID without pretending it is the resolved version name.
+        return {"resource_id": value_data}
     if value_type == TYPE_STRING:
         return _string_at(strings, value_data)
     if value_type == TYPE_INT_DEC or value_type == TYPE_INT_HEX:
@@ -177,10 +182,19 @@ def _normalize_manifest_attributes(attributes: dict[str, Any]) -> dict[str, Any]
         combined_version_code = version_code
 
     version_name = attributes.get("versionName")
+    version_name_resource = (
+        version_name.get("resource_id") if isinstance(version_name, dict) else None
+    )
     split_name = attributes.get("split")
     return {
         "package_name": package_name.strip(),
         "version_name": version_name if isinstance(version_name, str) else None,
+        "version_name_status": (
+            "unresolved_resource" if version_name_resource is not None
+            else "resolved" if isinstance(version_name, str)
+            else "not_set"
+        ),
+        "version_name_resource_id": version_name_resource,
         "version_code": combined_version_code,
         "split_name": split_name if isinstance(split_name, str) else None,
     }
@@ -251,14 +265,38 @@ def _parse_binary_manifest(data: bytes) -> dict[str, Any]:
                 values: dict[str, Any] = {}
                 for index in range(attribute_count):
                     attr_offset = attributes_offset + index * attribute_size
+                    namespace_index = _read_uint(data, attr_offset, 4)
                     name_index = _read_uint(data, attr_offset + 4, 4)
                     raw_index = _read_uint(data, attr_offset + 8, 4)
+                    namespace = _string_at(strings, namespace_index)
                     name = _string_at(strings, name_index)
-                    raw_value = _string_at(strings, raw_index)
                     if name is None:
                         continue
+
+                    # Package/split are unqualified; version attributes must use Android's namespace.
+                    expected_namespace = (
+                        None if name in ("package", "split")
+                        else "http://schemas.android.com/apk/res/android"
+                    )
+                    if name not in ("package", "split", "versionCode", "versionCodeMajor", "versionName"):
+                        continue
+                    if (
+                        namespace != expected_namespace
+                        and not (
+                            name in ("versionCode", "versionCodeMajor", "versionName")
+                            and namespace is None
+                        )
+                    ):
+                        continue
+
+                    raw_value = _string_at(strings, raw_index)
                     typed_value = _typed_attribute_value(data, attr_offset, strings)
-                    values[name] = raw_value if raw_value is not None else typed_value
+                    # Typed resource references take precedence over a raw textual reference.
+                    values[name] = (
+                        typed_value if isinstance(typed_value, dict)
+                        else raw_value if raw_value is not None
+                        else typed_value
+                    )
                 manifest_attributes = values
 
         offset = chunk_end
@@ -392,9 +430,20 @@ def read_apk_manifest(apk_path: Path) -> dict[str, Any]:
     """Read AndroidManifest.xml from an APK without extracting the file."""
     with zipfile.ZipFile(apk_path, "r") as archive:
         try:
-            data = archive.read("AndroidManifest.xml")
+            info = archive.getinfo("AndroidManifest.xml")
         except KeyError as error:
             raise ManifestParseError("AndroidManifest.xml is missing") from error
+        if info.file_size > MAX_MANIFEST_SIZE:
+            raise ManifestParseError(
+                f"AndroidManifest.xml exceeds the {MAX_MANIFEST_SIZE}-byte size limit"
+            )
+        # Read at most one byte beyond the limit to defend against inconsistent ZIP metadata.
+        with archive.open(info, "r") as manifest_file:
+            data = manifest_file.read(MAX_MANIFEST_SIZE + 1)
+        if len(data) > MAX_MANIFEST_SIZE:
+            raise ManifestParseError(
+                f"AndroidManifest.xml exceeds the {MAX_MANIFEST_SIZE}-byte size limit"
+            )
     return parse_android_manifest(data)
 
 
@@ -465,7 +514,7 @@ def audit_apks(apk_paths: list[Path]) -> dict[str, Any]:
     issues = input_errors + identity_errors + conflicts + record_issues
 
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "ok": not issues,
         "inputs": [str(path) for path in apk_paths],
         "manifest_identity": identity,

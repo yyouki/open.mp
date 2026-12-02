@@ -32,9 +32,16 @@ def make_binary_manifest(
     version_code: int = 210,
     split_name: str | None = None,
     version_code_major: int | None = None,
+    version_name_resource_id: int | None = None,
+    custom_version_code: int | None = None,
 ) -> bytes:
     """Build a compact binary AXML manifest fixture with real chunk layouts."""
-    values = ["manifest", "package", package, "versionCode", "versionName", version_name]
+    values = [
+        "manifest", "package", package, "versionCode", "versionName", version_name,
+        "http://schemas.android.com/apk/res/android",
+    ]
+    if custom_version_code is not None:
+        values.append("urn:custom")
     if split_name is not None:
         values.extend(["split", split_name])
     if version_code_major is not None:
@@ -66,9 +73,13 @@ def make_binary_manifest(
 
     def string_attribute(name: str, value: str) -> None:
         value_index = indexes[value]
+        namespace_index = (
+            0xFFFFFFFF if name in ("package", "split")
+            else indexes["http://schemas.android.com/apk/res/android"]
+        )
         attributes.append(struct.pack(
             "<IIIHBBI",
-            0xFFFFFFFF,
+            namespace_index,
             indexes[name],
             value_index,
             8,
@@ -80,7 +91,7 @@ def make_binary_manifest(
     def int_attribute(name: str, value: int) -> None:
         attributes.append(struct.pack(
             "<IIIHBBI",
-            0xFFFFFFFF,
+            indexes["http://schemas.android.com/apk/res/android"],
             indexes[name],
             0xFFFFFFFF,
             8,
@@ -91,11 +102,36 @@ def make_binary_manifest(
 
     string_attribute("package", package)
     int_attribute("versionCode", version_code)
-    string_attribute("versionName", version_name)
+    if version_name_resource_id is None:
+        string_attribute("versionName", version_name)
+    else:
+        # Android TYPE_REFERENCE stores a resource ID, not a resolved string.
+        attributes.append(struct.pack(
+            "<IIIHBBI",
+            indexes["http://schemas.android.com/apk/res/android"],
+            indexes["versionName"],
+            0xFFFFFFFF,
+            8,
+            0,
+            0x01,
+            version_name_resource_id,
+        ))
     if split_name is not None:
         string_attribute("split", split_name)
     if version_code_major is not None:
         int_attribute("versionCodeMajor", version_code_major)
+    if custom_version_code is not None:
+        # A same-named attribute in another namespace must be ignored.
+        attributes.append(struct.pack(
+            "<IIIHBBI",
+            indexes["urn:custom"],
+            indexes["versionCode"],
+            0xFFFFFFFF,
+            8,
+            0,
+            0x10,
+            custom_version_code,
+        ))
 
     attr_ext = struct.pack(
         "<IIHHHHHH",
@@ -169,6 +205,18 @@ class ManifestParserTests(unittest.TestCase):
     def test_rejects_truncated_binary_manifest(self) -> None:
         with self.assertRaises(ManifestParseError):
             parse_android_manifest(make_binary_manifest()[:14])
+
+    def test_reports_version_name_resource_as_unresolved(self) -> None:
+        identity = parse_android_manifest(
+            make_binary_manifest(version_name_resource_id=0x7F120001)
+        )
+        self.assertIsNone(identity["version_name"])
+        self.assertEqual(identity["version_name_status"], "unresolved_resource")
+        self.assertEqual(identity["version_name_resource_id"], 0x7F120001)
+
+    def test_ignores_same_named_attribute_in_non_android_namespace(self) -> None:
+        identity = parse_android_manifest(make_binary_manifest(custom_version_code=999))
+        self.assertEqual(identity["version_code"], 210)
 
 
 class InspectElfTests(unittest.TestCase):
@@ -320,6 +368,15 @@ class ApkAuditTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(any("could not read manifest" in issue for issue in report["issues"]))
         self.assertTrue(any("no libGTASA.so" in issue for issue in report["issues"]))
+
+    def test_rejects_oversized_manifest_before_reading(self) -> None:
+        apk = self.root / "oversized-manifest.apk"
+        with zipfile.ZipFile(apk, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("AndroidManifest.xml", b"x" * (1024 * 1024 + 1))
+            archive.writestr("lib/arm64-v8a/libGTASA.so", make_elf(2, 183))
+        report = audit_apks([apk])
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("exceeds the 1048576-byte size limit" in issue for issue in report["issues"]))
 
     def test_reports_missing_manifest(self) -> None:
         apk = self.root / "no-manifest.apk"
