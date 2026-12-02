@@ -74,9 +74,12 @@ typedef struct custom_vehicle_android_client_identity {
  * For vehicle stream-in RPC 164, the host must provide at least
  * CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE writable bytes: the shared
  * adapter rewrites the custom model ID to its compatible base vehicle ID.
- * The host must reject input payloads or replacement capacities larger than
- * CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES, and validate that a replacement
- * size is non-zero and no larger than both its buffer capacity and this limit.
+ * The replacement buffer must be writable and must not overlap the borrowed
+ * input payload. The host must reject input payloads or replacement capacities
+ * larger than CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES, require a zero
+ * replacement size for PASS_THROUGH/CONSUME/REJECT, and validate that a
+ * REPLACE_PAYLOAD size is non-zero and no larger than both its buffer capacity
+ * and the 1 MiB limit. Unknown action values must be treated as REJECT.
  */
 typedef int32_t (*custom_vehicle_android_rpc_handler)(
     void* user_data,
