@@ -207,6 +207,20 @@ std::int32_t custom_vehicle_windows_native_release_txd_loader_reference(
 std::int32_t custom_vehicle_windows_native_abort_txd_memory_load(
     std::int32_t custom_model_id) noexcept;
 
+/*
+ * Finalizes a loaded custom TXD after its last model/clump reference has been
+ * released by CTxdStore::RemoveRef and CStreaming::RemoveModel has completed.
+ * It requires a null dictionary, an exact zero reference count, no parent,
+ * and a reset TXD streaming record before removing the remaining TxdDef slot.
+ *
+ * Returns 1 when the TXD pool entry was removed, 0 while references/streaming
+ * teardown remain, -1 for invalid custom ID, -2 for an unsafe native profile,
+ * and -3 for a native ownership mismatch. Must run on the verified Windows x86
+ * GTA game thread.
+ */
+std::int32_t custom_vehicle_windows_native_finalize_released_txd_slot(
+    std::int32_t custom_model_id) noexcept;
+
 #ifdef __cplusplus
 }
 #endif

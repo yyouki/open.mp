@@ -363,12 +363,14 @@ base pointer. Parse/attach rollback deletes only a verified private collision.
 The unload function uses `DeleteRwObject`, verifies the clump and
 `CVehicleStructure` are gone, and restores the shared base collision pointer.
 
-These are caller-driven native primitives, not an automatic DFF pipeline. The
-Rust download worker still needs to retain or reload DFF bytes, enqueue them
-for the verified game thread, coordinate with
-`VehicleModelLifecycleController`, and distinguish protocol download
-completion from native clump attachment. Runtime validation with real DFFs,
-especially both collision-bearing and collision-free files, is still required.
+The Rust adapter now wires the DFF loader into
+`VehicleModelLifecycleController`: the download worker retains a verified,
+immutable DFF buffer in a bounded queue tagged with the originating connection
+generation; the game-thread callback waits for native TXD readiness, parses and
+attaches the clump, and only then marks the model lifecycle stage attached.
+Disconnect invalidates stale generations and retires models on the game thread.
+This is still not a spawned-vehicle model swap, and actual in-game validation
+with collision-bearing and collision-free DFFs remains required.
 
 ### Reference lifecycle from MTA (design evidence only)
 
@@ -713,9 +715,16 @@ native `CTxdStore::LoadTxd` routine does not set the streaming state itself;
 the final `CTxdStore::RemoveRef` must reach `CStreaming::RemoveModel` so
 GTA can destroy the dictionary and balance parent references.
 
-This is an internal native primitive only. It is not yet connected to the Rust
-game-thread operation queue or the verified download cache, and it does not
-register vehicle model-info, parse DFFs, attach clumps, or replace vehicles.
+The Windows Rust adapter now connects this TXD loader to a bounded verified
+download queue. The worker retains immutable TXD bytes; the registered game-
+thread callback allocates the native slot, calls this loader, and records the
+model as TXD-ready only after native loading succeeds. The model lifecycle
+callback releases the temporary loader reference only after a clump has taken
+its own TXD reference. On teardown, the last clump reference triggers GTA's
+streaming removal path; a separate finalizer then removes the empty `TxdDef`
+pool entry after verifying null dictionary, zero references, no parent, and
+initialized streaming metadata.
+
 The loader reference may be released only after model/clump references exist.
 An abort is allowed only while the loader owns the sole reference and uses
 GTA's streaming teardown path rather than directly destroying the dictionary.

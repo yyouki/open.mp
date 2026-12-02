@@ -295,55 +295,42 @@ and map pointers have been validated. It selects a currently empty slot; it does
 not itself allocate it. The actual `AllocateAt` remains unsafe to call before
 the independent index/occupancy/range checks above.
 
-### Current native allocation primitive
+### Current native allocation and download pipeline
 
 `custom_vehicle_windows_native_allocate_txd_slot(custom_model_id, &slot)`
-is a Windows x86 backend primitive, not yet connected to the RPC/model
-lifecycle. It accepts only the custom vehicle model-ID range and requires the
-SDK's exact GTA executable fingerprint gate plus local PE32/module checks for
-the `CPools::GetVehicle`, `CTxdStore::AddTxdSlot`,
-`CTxdStore::RemoveTxdSlot`, and `CKeyGen::GetUppercaseKey` code addresses.
+is connected to the Windows Rust adapter through the portable
+`TxdResourceSlotRegistry`. The registry owns the custom-model-to-TXD-slot and
+streaming-resource mapping; the native allocator still accepts only custom IDs
+30001-32767 and uses the exact GTA SA 1.0 US x86 fingerprint and PE32 range
+checks described above.
 
-Before mutation it validates the complete TXD pool header, 5,000-entry storage
-and slot-state arrays, cursor range, the first slot selected by the pinned
-`CPool::FindFreeSlot()` scan, and that slot's initialized streaming record.
-It then calls `AddTxdSlot` with a deterministic per-model name, computes
-that name's uppercase key through the pinned `CKeyGen::GetUppercaseKey` entry,
-and verifies the returned entry has the expected hash, a null dictionary, zero
-references, no parent, and a reset streaming record. If the returned slot
-differs from the preflight candidate, the backend records this proven ownership
-and attempts the narrow empty-slot rollback before returning failure.
+The Rust adapter exposes allocate/release requests and consumes them only from
+the registered game-thread callback. For normal asset loading, the download
+worker verifies HTTP size and CRC, retains TXD bytes in a bounded queue tagged
+with the originating connection generation, and lets the game-thread consumer
+allocate the slot and invoke
+`custom_vehicle_windows_native_load_txd_from_memory`. The adapter marks the
+TXD ready and completes its download RPC only after native loading succeeds.
+A stale worker result from an earlier connection generation is rejected.
 
-`custom_vehicle_windows_native_rollback_empty_txd_slot(slot)` is deliberately
-narrow: it also requires a backend-owned allocation marker, so an arbitrary
-foreign empty TXD slot cannot be removed through this helper. It refuses any
-entry with a dictionary, nonzero references, a parent, a non-reset streaming
-record, or a name hash different from the value recorded at allocation. It calls
-`RemoveTxdSlot` only for an entry that passes all those checks, then re-runs the
-vacancy probe before clearing the ownership marker. This is
-suitable for an allocation rejected before any TXD load/reference is attached;
-it is not a replacement for loaded-TXD teardown through
-`CStreaming::RemoveModel`.
+The in-memory TXD loader validates the complete pool entry and matching
+streaming record, opens the audited 12-byte RenderWare memory stream, calls
+`CTxdStore::LoadTxd`, closes the stream, marks its `CStreamingInfo` loaded,
+and acquires one explicit loader reference. The Rust model lifecycle releases
+that temporary reference only after `CVehicleModelInfo::SetClump` has taken
+the clump-owned TXD reference.
 
-The Windows x86 Rust adapter exposes
-`CustomVehicleWindows_RequestTxdSlotAllocation` and
-`CustomVehicleWindows_RequestTxdSlotRelease`. Requests enter a single-operation
-queue and are consumed only from the registered, verified game-thread callback.
-The adapter calls the portable `TxdResourceSlotRegistry` synchronously there,
-which owns the custom-model-to-TXD-slot/resource-ID mapping. The operation result
-and registry-size exports expose only copied integers, never GTA pointers.
+Teardown distinguishes two cases. Before a clump owns the TXD, the backend may
+abort the sole loader reference through `CTxdStore::RemoveRef`. After clump
+teardown, the last model reference invokes `CStreaming::RemoveModel`; the
+new `custom_vehicle_windows_native_finalize_released_txd_slot` then verifies
+a null dictionary, exactly zero references, no parent, and an initialized
+streaming record before removing the remaining `TxdDef` entry. The portable
+registry releases its mapping only after the native vacancy probe succeeds.
 
-Shutdown is refused while an operation is pending/processing or the registry
-still owns a TXD mapping. Release retires the portable mapping and invokes the
-native rollback/confirmation helper; it succeeds only when the native pool slot
-and paired `CStreamingInfo` entry are both confirmed vacant. A loaded dictionary
-or stale streaming record leaves the mapping retired and reserved for retry.
-
-This integrates allocation and empty-slot release, but it does not load TXD
-streams, create RenderWare dictionaries/clumps, register vehicle model-info,
-attach vehicle structures, or swap live vehicles. A future loader must add the
-audited TXD stream/refcount/streaming-state lifecycle before releasing any
-loaded dictionary.
+This connects TXD allocation, memory loading, reference transfer, and teardown
+to the model-resource lifecycle. It does not yet bind spawned SA-MP vehicle
+IDs to custom slots or change a live vehicle's model index.
 
 MTA's source also confirms the field initialization pattern in
 [`CTxdPoolSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTxdPoolSA.cpp)
@@ -408,12 +395,6 @@ buffers and sizes above `UINT32_MAX` before narrowing the length into
 size, enum values, and the outer TXD chunk envelope.
 
 The RenderWare chunk header is 12 bytes: chunk ID, payload size, and library
-version, each a little-endian 32-bit value. The TXD chunk ID is `0x16`.
-The project's envelope helper verifies that ID and that the declared payload
-size exactly matches the remaining bytes; it does not replace GTA's internal
-dictionary parser or validate nested texture data.
-
-The RenderWare chunk header is 12 bytes: chunk ID, payload size, and library
 version, each a little-endian 32-bit value. The TXD chunk ID is `0x16` and the
 DFF clump chunk ID is `0x10`. The helpers verify the expected outer ID and that
 the declared payload size exactly matches the remaining bytes; they do not
@@ -459,12 +440,29 @@ and `CFileLoader::LoadClumpFile` context ordering:
    original streaming call order.
 
 On unload, `CVehicleModelInfo::DeleteRwObject` (`0x4C9890`) releases the
-visual structure, clump and clump-owned TXD reference. The backend then restores
-the shared base collision pointer and permits model-info clone destruction.
-The DFF APIs are native primitives at this stage; they are **not yet wired** to
-the Rust download worker or `VehicleModelLifecycleController`. The downloaded
-DFF is not yet held by a game-thread transfer queue, and protocol DFF
-completion/asset readiness must not be mistaken for native clump attachment.
+visual structure, clump and clump-owned TXD reference. The final TXD reference
+then enters `CTxdStore::RemoveRef` and GTA's `CStreaming::RemoveModel` path;
+the Rust destroy callback invokes
+`custom_vehicle_windows_native_finalize_released_txd_slot` only after the
+dictionary is null, the TXD refcount is exactly zero, and the streaming record
+is reset. That removes the remaining `TxdDef` pool entry before the portable
+TXD mapping can be released.
+
+The Windows Rust adapter now connects these native primitives to
+`VehicleModelLifecycleController`. The download worker verifies the DFF,
+retains its bytes in a bounded, generation-tagged `Arc` queue, and only then
+acknowledges the download RPC. The game-thread callback waits for both the
+native TXD and DFF buffer, creates the model-info clone, parses/attaches the
+clump, and marks the model active only after `SetClump` succeeds. Disconnect
+invalidates the generation, drains queued buffers, and retires each known model
+on later verified game-thread ticks. Shutdown is refused while lifecycle,
+DFF-buffer, TXD, or cleanup ownership remains.
+
+This is now an integrated model-resource loading pipeline, but it still does
+**not** replace a spawned vehicle's model index or bind streaming SA-MP vehicle
+IDs to custom model slots. The renderer and collision paths also remain
+unverified inside a running GTA process; protocol download completion must not
+be treated as proof of native clump attachment.
 
 
 
@@ -503,8 +501,10 @@ ownership flags before the stream read:
   base collision pointer and its original collision-related flags.
 - If the plugin installs a new collision model, the loader verifies the full
   `CColModel` header and `bIsLod` state, then marks the private collision as
-  owned by the clone. `CVehicleModelInfo::DeleteRwObject` can then release it
-  through the model's normal `CClumpModelInfo` cleanup path.
+  owned by the clone through `CClumpModelInfo::bOwnsCollisionModel`.
+  The plugin also sets `bDontWriteZBuffer`; the attach path preserves that
+  parser-owned flag for private collision models. `CVehicleModelInfo::DeleteRwObject`
+  can then release the private collision through the normal clump cleanup path.
 - If parsing or attachment fails, the loader calls the pinned
   `CBaseModelInfo::DeleteCollisionModel` only for a verified private
   collision pointer, then restores the shared base pointer. It never asks GTA
@@ -629,13 +629,14 @@ it does not provide a usable Android game-thread hook or native vehicle loader.
 
 ## Guarded in-memory TXD loader primitive
 
-The Windows x86 native layer now contains an internal memory-buffer TXD loader
-for slots created by this backend. It is **not yet wired to the Rust request
-queue or download worker**, so this addition does not automatically load
-downloaded model assets and does not enable vehicle rendering.
+The Windows x86 native layer contains an internal memory-buffer TXD loader
+for slots created by this backend. It is wired to the Rust download worker
+through a bounded, connection-generation-tagged buffer queue; the native
+loader is invoked only from the registered game-thread callback, and the
+adapter records a model as TXD-loaded only after native loading succeeds.
 
 The helper accepts a model ID plus a caller-owned byte buffer and performs
-these checks on the verified GTA SA 1.0 US game thread:
+these checks on the verified GTA SA 1.0 US game thread.
 
 1. Validate the model ID, non-empty buffer, 512 MiB bound, readable memory
    range, and the outer TXD RenderWare chunk envelope.
@@ -676,12 +677,19 @@ loader reference is still held:
   the loader owns the sole reference. It calls `CTxdStore::RemoveRef`, lets
   GTA's streaming path destroy the dictionary and parent link, verifies the
   empty streaming record, then frees the slot.
-- `custom_vehicle_windows_native_rollback_empty_txd_slot`: now refuses to
-  run while the loader reference is still held. After normal model/clump
-  teardown, it can remove the empty slot only after native vacancy checks pass.
+- `custom_vehicle_windows_native_rollback_empty_txd_slot`: refuses to run
+  while the loader reference is still held. It handles a never-loaded empty
+  allocation after native vacancy checks pass.
+- `custom_vehicle_windows_native_finalize_released_txd_slot`: handles the
+  different post-clump case where the last `CTxdStore::RemoveRef` has already
+  invoked `CStreaming::RemoveModel`. It requires a null dictionary, exact
+  zero references, no parent, and initialized streaming metadata before
+  removing the remaining `TxdDef` pool entry.
 
 The caller's input buffer must remain stable and immutable until the function
-returns. The helper never stores the input pointer. The Rust API, verified
-download-cache handoff, model-info reference acquisition, and runtime GTA
-process testing remain outstanding; compile/CI success is not proof of runtime
-loader correctness.
+returns. The helper never stores the input pointer. The Rust adapter now
+transfers verified TXD bytes through a bounded game-thread queue and tracks
+the successfully loaded models; model-info clone creation, DFF attachment,
+and teardown are handled by the adjacent lifecycle callbacks. The remaining
+major validation gap is a controlled GTA SA 1.0 US runtime test; compile/CI
+success is not proof of native memory, collision, or rendering correctness.

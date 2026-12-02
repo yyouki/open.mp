@@ -74,6 +74,7 @@ private:
 		std::uint32_t checksum;
 		std::uint32_t expectedSize;
 		AssetState state;
+		bool requeueAfterAcknowledgement;
 	};
 
 	bool hasAssetConflict(AssetType type, std::uint32_t checksum, std::uint32_t size) const noexcept;

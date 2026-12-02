@@ -60,7 +60,21 @@ void ClientSession::queueAsset(AssetType type, std::uint32_t checksum, std::uint
 		});
 	if (existing == assets_.end())
 	{
-		assets_.push_back({ type, checksum, size, AssetState::Queued });
+		assets_.push_back({ type, checksum, size, AssetState::Queued, false });
+		return;
+	}
+
+	// A new model can be registered after a shared asset was already downloaded.
+	// Re-queue completed assets so the native side can bind/load them for the late
+	// model ID. If the transfer is already active, replay once after its ACK.
+	if (existing->state == AssetState::Complete)
+	{
+		existing->state = AssetState::Queued;
+		existing->requeueAfterAcknowledgement = false;
+	}
+	else if (existing->state != AssetState::Queued)
+	{
+		existing->requeueAfterAcknowledgement = true;
 	}
 }
 
@@ -228,6 +242,7 @@ bool ClientSession::completeAsset(
 	{
 		// Re-queue corrupt/truncated data and do not send vehicle finish RPC 226.
 		asset.state = AssetState::Queued;
+		asset.requeueAfterAcknowledgement = false;
 		hasActiveAsset_ = false;
 		error = SessionError::AssetIntegrityFailure;
 		return false;
@@ -259,7 +274,16 @@ bool ClientSession::acceptDownloadAcknowledgement(
 		return false;
 	}
 
-	assets_[activeAssetIndex_].state = AssetState::Complete;
+	PendingAsset& asset = assets_[activeAssetIndex_];
+	if (asset.requeueAfterAcknowledgement)
+	{
+		asset.state = AssetState::Queued;
+		asset.requeueAfterAcknowledgement = false;
+	}
+	else
+	{
+		asset.state = AssetState::Complete;
+	}
 	hasActiveAsset_ = false;
 	return true;
 }
@@ -278,6 +302,7 @@ bool ClientSession::retryActiveAsset() noexcept
 	}
 
 	asset.state = AssetState::Queued;
+	asset.requeueAfterAcknowledgement = false;
 	hasActiveAsset_ = false;
 	return true;
 }
