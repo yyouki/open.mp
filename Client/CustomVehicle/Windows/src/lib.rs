@@ -1009,7 +1009,6 @@ impl VehicleLifecycleState {
 struct BoundVehicleRecord {
     vehicle_id: u16,
     gta_vehicle_handle: i32,
-    native_model_slot: i32,
 }
 
 struct BridgeContext {
@@ -2928,12 +2927,10 @@ unsafe extern "system" fn native_game_tick_callback(
                     .find(|bound| bound.vehicle_id == request.vehicle_id)
                 {
                     bound.gta_vehicle_handle = handle;
-                    bound.native_model_slot = native_model_slot;
                 } else {
                     bound_ids.push(BoundVehicleRecord {
                         vehicle_id: request.vehicle_id,
                         gta_vehicle_handle: handle,
-                        native_model_slot,
                     });
                 }
             }
