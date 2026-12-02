@@ -2445,8 +2445,8 @@ impl BridgeContext {
             .pending_vehicle_removals
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for vehicle_id in bound_ids {
-            let _ = queue_vehicle_removal(&mut removals, vehicle_id);
+        for bound_vehicle in bound_ids {
+            let _ = queue_vehicle_removal(&mut removals, bound_vehicle.vehicle_id);
         }
         self.pending_vehicle_count_on_game_thread
             .store(0, Ordering::Release);
