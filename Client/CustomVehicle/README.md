@@ -26,15 +26,16 @@ to the correct vehicle model at runtime.
 Unknown client binaries must fail closed: no native hooks or guessed offsets are
 installed for an unrecognized executable.
 
-| Client target | Current status | Required implementation |
+| Client target | Current status | Remaining work |
 | --- | --- | --- |
-| SA-MP 0.3.7 R1 / R3-1 / R5-1 | Windows x86 research baseline | Version-aware network adapter and verified GTA native backend |
-| SA-MP 0.3.DL R1 | Windows x86 network/download adapter enabled | Separate vehicle RPC channel; native DL artwork remains untouched |
-| Other SA-MP revisions | Not yet supported by this client | Separate verified network profile and regression test |
-| open.mp server with a legacy SA-MP client | Server-side path exists | Client adapter must negotiate the experimental RPC extension |
-| Distinct open.mp client binary | Not yet verified | Identify binary/version and add a dedicated adapter profile |
-| Android GTA SA multiplayer client | JNI/native bridge builds for four ABIs; no game client is qualified yet | Verified client RPC hook, Android model loader, and game-engine integration |
-| Windows x64 / Linux / macOS | Not yet supported as game clients | Separate runtime integration for each platform; the current ASI SDK is Windows x86 only |
+| SA-MP 0.3.7 R1 / R3-1 / R5-1 | Windows x86 network profiles and native pipeline are implemented for GTA SA 1.0 US | In-game spawn, rendering, collision, stream-out and cleanup validation |
+| SA-MP 0.3.7 R2 / R4-2 | Network/download path only | Verified native game-state reader and version-specific vehicle dispatch |
+| SA-MP 0.3.DL R1 | Network/download adapter and native game-state gate; stock DL artwork RPCs remain untouched | In-game validation of custom vehicle swap/collision; keep native artwork traffic isolated |
+| Other SA-MP revisions | Not yet supported | Separate executable/network profile and regression tests |
+| open.mp server with a legacy SA-MP client | Server-side extension path exists | A client that negotiates custom RPC 220-227 is still required |
+| Distinct open.mp client binary | Not independently verified | Identify its binary/version and add a dedicated adapter profile |
+| Android GTA SA multiplayer client | AML diagnostic plugin builds for ARM32/ARM64; JNI/shared core builds for four ABIs | A specific client must export the versioned host ABI and provide verified RPC/game-thread integration plus an Android native model backend |
+| Windows x64 / Linux / macOS | Shared core builds; no native game adapter | Separate runtime backend and verified GTA client for each platform |
 
 The upstream `samp-client-sdk` project describes its ASI host as Windows x86
 only. Its published direct client bridge covers SA-MP 0.3.7 R1, 0.3.7 R3-1,
@@ -43,11 +44,13 @@ are limited to raw network observation unless their direct bridge is separately
 verified. This makes it a possible first Windows adapter dependency, not an
 all-version or Android solution.
 
-The same upstream SDK currently marks GTA model streaming and native vehicle
-creation as unsupported. Until those lifecycle and ownership contracts are
-verified, this project must not call guessed `CStreaming`, vehicle constructors,
-pool allocation, or world-insertion addresses. This is a hard blocker for
-end-to-end rendering, not just a missing wrapper.
+The upstream SDK itself does not provide the custom vehicle model
+streaming and native vehicle creation implemented here. This project now has
+its own guarded Windows native pipeline in [Windows](Windows/) for the exact
+GTA SA 1.0 US executable profile. It validates concrete vehicle vtables,
+generation-tagged handles, model-slot leases and live dispatch before mutation.
+That source implementation still requires in-game validation; it does not
+establish compatibility with other GTA executables, Windows x64, or Android.
 
 The extension deliberately does not reuse native SA-MP/0.3.DL artwork
 RPC IDs. Native model/artwork messages stay on 179 and 181-189, while custom
@@ -91,9 +94,10 @@ The first implementation is in [Shared](Shared/). It currently provides:
 - Explicit connection teardown and retry handling for queued or interrupted
   asset transfers.
 - A C ABI decoder for server RPC 164 that resolves a custom model ID to its
-  registered base vehicle and reports whether its DFF/TXD assets are ready. This
-  is a platform hand-off contract only; native GTA vehicle construction/rendering
-  remains a separate milestone.
+  registered base vehicle and reports whether its DFF/TXD assets are ready.
+  This remains the portable platform hand-off contract; the Windows x86 ASI
+  connects it to the guarded GTA SA 1.0 US native backend, while Android and
+  other platforms still need their own game-specific implementation.
 - A versioned C ABI in `include/custom_vehicle/bridge.h` for hosts written in
   C, Rust, or JNI-backed Android code. The C boundary exposes opaque adapter
   handles, RPC/download callbacks, and copied model snapshots without exposing
@@ -148,13 +152,15 @@ The first implementation is in [Shared](Shared/). It currently provides:
   integration bridge for a compatible multiplayer client, not client support
   by itself.
 
-The adapter depends on two platform interfaces: `RpcTransport` sends raw
-RakNet RPC payloads, and `AssetDownloadSink` copies a callback-scoped URL and
-schedules download work off the network callback thread. The sink must not
-re-enter the adapter from `beginDownload`, because it is called while the
-session lock is held. No concrete HTTP client, platform hook, or native game
-model loader is included yet; the cache is an API that the platform downloader
-must call before reporting a completed asset.
+The shared adapter depends on two platform interfaces:
+`RpcTransport` sends raw RakNet RPC payloads, and `AssetDownloadSink` copies a
+callback-scoped URL and schedules download work off the network callback thread.
+The sink must not re-enter the adapter from `beginDownload`, because it is
+called while the session lock is held. The Windows x86 ASI supplies the network
+hook, download/cache path, and guarded GTA SA 1.0 US native model pipeline.
+The Android JNI bridge remains a portable host integration layer; the separate
+AML plugin is diagnostics-only until an Android multiplayer client implements
+the versioned host ABI and provides a verified native game/model backend.
 
 RPC 220 currently encodes: `poolId:u32`, `modelCount:i32`,
 `type:u8`, `virtualWorld:i32`, `baseId:i32`, `newId:i32`,
@@ -165,10 +171,11 @@ values; negative counts, invalid pool indices, unsupported base IDs, and
 out-of-range custom IDs are rejected.
 
 The RPC IDs 220-227 belong to this experimental open.mp extension. They are not a
-claim that stock SA-MP clients understand custom vehicles or these extension
-messages. The shared adapter can be connected to a verified client network hook,
-but it is not itself an ASI plugin, Android plugin, HTTP downloader, file cache,
-DFF/TXD loader, or in-game vehicle integration.
+claim that unmodified stock SA-MP clients understand custom vehicles or these
+extension messages. The Windows x86 ASI is the first concrete client adapter;
+the Android AML artifact is a diagnostic bootstrap, not an Android renderer.
+Neither build result alone proves that a custom vehicle has rendered correctly
+inside GTA SA.
 
 Build and run its tests:
 
@@ -186,72 +193,65 @@ multiplayer game client or its native model backend.
 
 ## Native backend checkpoint
 
-The slot registry and lifecycle controller are groundwork for the native
-backend, not GTA registration itself. The controller only sequences callbacks;
-it does not contain a concrete `CVehicleModelInfo` allocator, RenderWare DFF/TXD
-loader, `SetClump` call, executable detour, or vehicle-pool mutation. The
-Windows x86 ASI now intercepts the incoming stream-in/remove pair: RPC 164
-stock vehicles (400-611) continue unchanged; a registered custom model is
-validated, rewritten to its compatible base ID, and copied into a bounded
-queue. Unknown custom IDs and queue failures are blocked so an invalid external
-ID never reaches stock `CreateVehicle`. RPC 165 cancels an entry that has not
-yet been popped. `CustomVehicleWindows_PopPendingVehicle` exposes copied
-records for the game-thread processing stage.
+The Windows x86 ASI now contains an integrated source-level native vehicle
+pipeline for the exact **GTA SA 1.0 US executable** profile. This replaces the
+earlier read-only handoff milestone. The implementation includes:
 
-The ASI also registers a read-only game-thread callback through the pinned
-`modkit-sdk` service when the exact GTA SA 1.0 US native profile is available.
-It validates the host-issued callback scope, counts ticks, and samples the pending
-queue length. A non-destructive queue peek copies the oldest pending SA-MP vehicle
-ID; `SampPoolService::vehicle_handle` maps it to a GTA handle, and
-`GtaSaService::entity_exists` validates that handle under the callback scope.
-The record remains queued, and the callback never mutates the GTA vehicle.
-Callback teardown uses the host's drain operation and retains its context if
-in-flight work cannot be safely drained. If the native profile is unavailable,
-networking and asset transfers remain enabled while this callback stays disabled.
+- A game-thread consumer for pending RPC 164 stream-in and RPC 165 removal work.
+  Ordinary vehicles retain their stock path; custom model IDs are checked and
+  rewritten through a verified compatible base-model path before stock vehicle
+  creation.
+- A bounded native model-info registry using dynamic slots 612-19999, with
+  generation-aware registration, retirement, lease tracking and vacancy checks.
+- Native model-info cloning/registration, in-memory TXD loading, in-memory DFF
+  loading, clump attachment, collision/clump lifecycle handling and reverse-order
+  cleanup.
+- Vehicle bindings that tie SA-MP pool IDs to native GTA handles and model-slot
+  leases. Stale generations and unknown handles are rejected.
+- Strict dispatch validation for ten concrete GTA SA vehicle vtables. The code
+  checks live virtual slots 5 (`SetModelIndex`) and 8 (`DeleteRwObject`), and
+  the mutating setter repeats the read-only native preflight immediately before
+  changing a vehicle.
+- Deferred removal and retry handling. A model slot remains leased until the
+  native entity no longer references the custom slot and resource cleanup is
+  confirmed.
 
-This is still only the network-to-game-thread handoff. The current code lets the
-stock client create the compatible **base vehicle**, but it has no processing
-consumer, native model-info allocator, DFF/TXD RenderWare loader, clump attachment,
-or base-to-custom vehicle swap yet. Therefore the actual custom vehicle is not
-rendered by this milestone.
+This is a source/CI implementation status, **not a claim of completed in-game
+validation**. The native renderer is limited to GTA SA 1.0 US on Windows x86.
+SA-MP 0.3.7 R2 and R4-2 remain network/download-only because their profiles do
+not expose the verified native game-state reader used by the backend. SA-MP
+0.3.DL artwork RPCs remain untouched; no broad 0.3.DL native artwork support is
+claimed. Unknown executable builds and vtables fail closed.
 
-The next native integration must be implemented as one guarded path:
+### Required runtime validation and remaining platform work
 
-1. Identify the exact GTA and SA-MP executable profile and validate all hook
-   signatures before installing any native detour.
-2. Connect the existing RPC 164/165 handoff queue to a verified GTA
-   game-thread consumer. Preserve ordinary vehicles byte-for-byte, ensure
-   removals cancel pending work, and verify the corresponding vehicle still
-   exists before applying any native mutation. Bind each confirmed custom
-   vehicle with its pool ID and generation token; release only after native
-   entity teardown, never from an unverified or stale remove callback.
-3. Avoid passing an external ID directly to the stock `CGame::CreateVehicle`
-   wrapper: its `model - 400` keep-loaded array access is not range-checked.
-   Construct the vehicle through a verified base-model path, then associate
-   its native entity with a safely registered internal vehicle model slot.
-4. For the pinned GTA SA 1.0 US profile, use a typed, heap-owned vehicle
-   model-info strategy rather than appending beyond the fixed 212-record
-   `CStore<CVehicleModelInfo>`: the MTA reference allocates a complete
-   `CVehicleModelInfoSAInterface`, copies the `0x308` interface from a compatible
-   base vehicle, resets references/RW pointers and sentinels, registers it in the
-   model-info pointer table, and copies the base streaming archive metadata.
-   This is design evidence only; validate the exact interface and slot for the
-   selected executable before any write. The paired teardown must remove the
-   model from streaming, balance references, reset detached car-part references,
-   delete the correctly typed interface, clear the model-info pointer, and reset
-   the streaming-info record. It must also release the embedded-collision context,
-   TXD/animation references, vehicle visual structure, and RenderWare clump.
-   Unwind every acquired resource on failure or stream-out.
-5. Keep model-info slots, vehicle entities, RenderWare objects, TXD references,
-   detached car parts, and streaming references synchronized through deletion
-   and same-ID model replacement.
+1. Run the ASI in the exact GTA SA 1.0 US executable with each supported
+   Windows client profile. Confirm the live vtable and handle checks against
+   actual game objects before treating the profile as runtime-verified.
+2. Test multiple vehicle classes, DFFs with and without embedded collision,
+   TXD references, model replacement, stream-in/stream-out, destruction,
+   server restart, reconnect, interrupted downloads and repeated cleanup.
+   Check for stale pool handles, resource leaks, stuck leases and invalid
+   RenderWare references.
+3. Verify failure/rollback behavior in game, including invalid assets, missing
+   collision, partial TXD/DFF load, entity deletion during download and
+   disconnect while native resources are live.
+4. Add R2/R4-2 and further SA-MP/open.mp client profiles only after their
+   executable-specific game-state readers and vtable signatures are verified.
+   Keep the 0.3.DL artwork channel isolated from this extension.
+5. For Android, integrate the versioned C ABI in
+   [Android/AML](Android/AML/) into a concrete multiplayer client. The reviewed
+   SAMP-Mobile candidate has hidden C++ symbols and does not yet export this
+   host API; it needs a host-side export, RPC dispatch hook and game-thread tick.
+   The AML module still has no Android RenderWare/model-info backend.
+6. Windows x64, Linux and macOS need their own verified game/runtime backends.
+   Cross-compiling the portable shared core for an architecture does not create
+   a compatible game plugin.
 
-GTA SA's initial `CVehicleStructure` pool capacity is 50. The registry's
-available model-info slot count does not increase this pool. The renderer
-backend must manage the lifetime of loaded vehicle clumps and decide, from
-verified allocator behavior, whether to reuse a bounded number of slots or
-safely expand the structure pool. It must not assume that the model-info
-table's free slots imply unlimited loaded vehicle models.
+The native backend must continue to fail closed for unknown game builds,
+unknown vehicle vtables, stale handles, unsupported model slots and incomplete
+cleanup. Do not reuse the Windows x86 address/layout assumptions on Android or
+another GTA executable.
 
 ### Feature backlog after basic spawn
 
@@ -266,19 +266,19 @@ current compatibility claims.
 
 ## Milestones
 
-1. **Shared protocol core** — manifest and download RPC codecs, session flow,
-   model validation, asset integrity, and portable unit tests.
-2. **Windows x86 ASI adapter** — capability negotiation, RPC hooks, HTTP
-   download/cache, and exact client-version gating.
-3. **GTA native backend** — safe DFF/TXD registration, model streaming, model
-   lookup, vehicle construction, and cleanup on a verified executable profile.
-4. **Additional SA-MP revisions and distinct open.mp clients** — add profiles
-   only after network and native behavior are independently verified.
-5. **Android client integration** — connect the JNI bridge to a specific Android
-   multiplayer client's verified RPC hook and native game/model backend; a
-   Windows `.asi` cannot be loaded on Android.
-6. **Other architectures and operating systems** — only where a compatible GTA
-   SA game client and plugin/runtime interface exist.
+1. **Shared protocol core** — implemented with portable RPC/session, cache,
+   integrity and C ABI tests.
+2. **Windows x86 network adapter** — implemented for the documented client
+   profiles with capability negotiation, RPC isolation and download handling.
+3. **GTA native backend source** — implemented for GTA SA 1.0 US Windows x86;
+   requires in-game verification of rendering, collision and resource cleanup.
+4. **Additional SA-MP revisions and distinct open.mp clients** — incomplete;
+   each needs its own verified network and native executable profile.
+5. **Android AML bootstrap and host ABI** — ARM32/ARM64 diagnostic plugin and
+   C ABI contract compile successfully; the Android multiplayer host export,
+   RPC/game-thread bridge and native model backend are not implemented yet.
+6. **Windows x64 / Linux / macOS game adapters** — incomplete; shared-core builds
+   are not evidence of native game-client compatibility.
 
 A milestone is not complete merely because the shared library compiles. End-to-end
 support requires an actual client build, in-game loading tests, spawn/streaming
