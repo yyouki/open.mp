@@ -103,9 +103,10 @@ std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_swap(
  * Returns 1 after the entity model index changes, 2 if already applied, 0 when
  * the entity is not ready or no change was made, -1 for invalid arguments,
  * -2 for an unsafe executable/pool layout, -3 for model ownership mismatch,
- * -4 when the full live-entity preflight rejects the vehicle dispatch/type or
- * the vtable changes between preflight and mutation, -5 if rollback to the
- * stock base model could not be verified (retain the binding lease), and -6
+ * -4 when the full live-entity preflight no longer accepts the current
+ * vehicle/dispatch state or the vtable changes between preflight and mutation,
+ * -5 if rollback to the stock base model could not be verified (retain the
+ * binding lease), and -6
  * if the base model was restored but one appearance component was not.
  * Must run on the verified game thread.
  */
