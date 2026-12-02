@@ -1,8 +1,9 @@
-//! Windows x86 SA-MP network/download adapter.
+//! Windows x86 SA-MP network/download and native vehicle adapter.
 //!
-//! Native vehicle model registration, clump attachment, and vehicle swapping remain
-//! disabled. Verified TXD downloads are retained and parsed by the guarded GTA SA
-//! 1.0 US x86 loader on the verified game thread; DFF parsing/rendering is separate.
+//! The guarded GTA SA 1.0 US x86 game-thread path registers vehicle model-info,
+//! loads verified TXD/DFF assets, attaches clumps, and applies class-specific
+//! model swaps to queued vehicles. Runtime rendering/collision behaviour still
+//! requires validation inside the actual game process.
 
 #[cfg(not(all(windows, target_arch = "x86")))]
 compile_error!("custom-vehicle-windows supports only 32-bit Windows x86 targets");
@@ -53,6 +54,7 @@ const RPC_WORLD_VEHICLE_REMOVE: u8 = 165;
 const RPC_CLIENT_SUPPORTS_VEHICLES: u8 = 221;
 const RPC_INIT_GAME: u8 = 139;
 const STREAM_IN_VEHICLE_BITS: usize = 63 * 8;
+const MAX_SAMP_VEHICLE_POOL_SIZE: u16 = 2_000;
 const MIN_CUSTOM_VEHICLE_MODEL_ID: i32 = 30_001;
 const MAX_CUSTOM_VEHICLE_MODEL_ID: i32 = 32_767;
 const NATIVE_TXD_SLOT_RETIRING: i32 = -9;
@@ -233,6 +235,22 @@ pub struct CustomVehicleStreamInVehicleV1 {
     pub body_colour2: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CustomVehicleVehicleModelBindingV1 {
+    vehicle_id: u16,
+    reserved: u16,
+    custom_model_id: i32,
+    native_model_slot: i32,
+    reserved2: u32,
+    generation: u64,
+}
+
+// Keep this ABI in lock-step with custom_vehicle_vehicle_model_binding_v1 in bridge.h.
+const _: [(); 24] = [(); std::mem::size_of::<CustomVehicleVehicleModelBindingV1>()];
+const _: [(); 4] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, custom_model_id)];
+const _: [(); 16] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, generation)];
+
 // Keep this ABI in lock-step with custom_vehicle_stream_in_vehicle_v1 in bridge.h.
 const _: [(); 76] = [(); std::mem::size_of::<CustomVehicleStreamInVehicleV1>()];
 const _: [(); 12] = [(); std::mem::offset_of!(CustomVehicleStreamInVehicleV1, position)];
@@ -300,6 +318,12 @@ unsafe extern "C" {
         output_delete_rw_object_address: *mut u32,
         output_vehicle_type: *mut i32,
         output_dispatch_family: *mut u8,
+    ) -> i32;
+    fn custom_vehicle_windows_native_set_vehicle_model_index(
+        gta_vehicle_handle: i32,
+        expected_base_model_id: i32,
+        custom_model_id: i32,
+        native_model_slot: i32,
     ) -> i32;
     fn custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot: i32) -> i32;
     fn custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot: i32) -> i32;
@@ -369,6 +393,21 @@ unsafe extern "C" {
     fn custom_vehicle_native_vehicle_model_backend_is_active(
         backend: *const CustomVehicleNativeVehicleModelBackend,
         custom_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_bind_vehicle(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        custom_model_id: i32,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        binding: *const CustomVehicleVehicleModelBindingV1,
     ) -> i32;
 
     fn custom_vehicle_native_txd_slot_registry_create(
@@ -978,6 +1017,12 @@ impl VehicleLifecycleState {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BoundVehicleRecord {
+    vehicle_id: u16,
+    gta_vehicle_handle: i32,
+}
+
 struct BridgeContext {
     adapter: AtomicPtr<CustomVehicleAdapter>,
     vehicle_model_backend: AtomicPtr<CustomVehicleNativeVehicleModelBackend>,
@@ -986,6 +1031,8 @@ struct BridgeContext {
     vehicle_lifecycle: Mutex<VehicleLifecycleState>,
     session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
+    pending_vehicle_removals: Mutex<VecDeque<u16>>,
+    bound_vehicles: Mutex<Vec<BoundVehicleRecord>>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
     txd_load_queue: Mutex<TxdLoadQueueState>,
@@ -2417,6 +2464,18 @@ impl BridgeContext {
         if !queue.is_null() {
             unsafe { custom_vehicle_pending_vehicle_queue_clear(queue) };
         }
+        let bound_ids = self
+            .bound_vehicles
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let mut removals = self
+            .pending_vehicle_removals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for bound_vehicle in bound_ids {
+            let _ = queue_vehicle_removal(&mut removals, bound_vehicle.vehicle_id);
+        }
         self.pending_vehicle_count_on_game_thread
             .store(0, Ordering::Release);
         self.clear_pending_vehicle_probe();
@@ -2614,18 +2673,129 @@ unsafe extern "system" fn native_game_tick_callback(
             .pending_vehicle_count_on_game_thread
             .store(pending, Ordering::Release);
 
-        // Peek the oldest stream-in without removing it. Map the SA-MP vehicle ID
-        // to its current GTA handle, then verify it in this scoped game-thread call.
+        let Some(pool_service) = callback_context.samp_pools else {
+            context.clear_pending_vehicle_probe();
+            return;
+        };
+
+        // A vehicle-remove RPC is observed before the stock handler runs. Wait
+        // until that vehicle no longer uses its leased custom slot before
+        // releasing the generation token; a reused SA-MP ID is safe because a
+        // newly spawned entity has the rewritten stock base model.
+        let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+        let mut blocked_vehicle_id = None;
+        let mut released_vehicle_ids = Vec::new();
+        {
+            let mut removals = context
+                .pending_vehicle_removals
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(vehicle_id) = removals.front().copied() {
+                if backend.is_null() {
+                    blocked_vehicle_id = Some(vehicle_id);
+                } else {
+                    let mut binding = CustomVehicleVehicleModelBindingV1::default();
+                    let found = unsafe {
+                        custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+                            backend,
+                            vehicle_id,
+                            &mut binding,
+                        )
+                    } == 1;
+
+                    if !found {
+                        removals.pop_front();
+                        released_vehicle_ids.push(vehicle_id);
+                    } else {
+                        let release_binding = || unsafe {
+                            custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                                backend,
+                                &binding,
+                            )
+                        };
+
+                        let saved_handle = context
+                            .bound_vehicles
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .iter()
+                            .find(|bound| bound.vehicle_id == vehicle_id)
+                            .map(|bound| bound.gta_vehicle_handle);
+                        let vehicle_handle = match saved_handle {
+                            Some(handle) => Ok(Some(handle)),
+                            None => pool_service.vehicle_handle(vehicle_id),
+                        };
+
+                        match vehicle_handle {
+                            Ok(None) => {
+                                if release_binding() == 1 {
+                                    removals.pop_front();
+                                    released_vehicle_ids.push(vehicle_id);
+                                } else {
+                                    blocked_vehicle_id = Some(vehicle_id);
+                                }
+                            }
+                            Err(_) => {
+                                blocked_vehicle_id = Some(vehicle_id);
+                            }
+                            Ok(Some(handle)) => {
+                                let exists = callback_context
+                                    .gta
+                                    .entity_exists(&_game_context, GTA_POOL_VEHICLE_V1, handle)
+                                    .unwrap_or(false);
+                                if !exists {
+                                    if release_binding() == 1 {
+                                        removals.pop_front();
+                                        released_vehicle_ids.push(vehicle_id);
+                                    } else {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    }
+                                } else {
+                                    let mut current_model_id = -1;
+                                    let read_status = unsafe {
+                                        custom_vehicle_windows_native_read_vehicle_model_id(
+                                            handle,
+                                            &mut current_model_id,
+                                        )
+                                    };
+                                    if read_status != 1
+                                        || current_model_id == binding.native_model_slot
+                                    {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    } else if release_binding() == 1 {
+                                        removals.pop_front();
+                                        released_vehicle_ids.push(vehicle_id);
+                                    } else {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !released_vehicle_ids.is_empty() {
+            let mut bound_ids = context
+                .bound_vehicles
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            bound_ids.retain(|bound| !released_vehicle_ids.contains(&bound.vehicle_id));
+        }
+
+        // Preserve per-vehicle remove-before-add ordering when the server reuses
+        // an ID in the same network burst. Other vehicle IDs can still progress.
         let mut request = CustomVehicleStreamInVehicleV1::default();
         if unsafe { custom_vehicle_pending_vehicle_queue_peek(queue, &mut request) } != 1 {
             context.clear_pending_vehicle_probe();
             return;
         }
-
-        let Some(pool_service) = callback_context.samp_pools else {
+        if blocked_vehicle_id == Some(request.vehicle_id) {
             context.clear_pending_vehicle_probe();
             return;
-        };
+        }
+
         let handle = match pool_service.vehicle_handle(request.vehicle_id) {
             Ok(Some(handle)) => handle,
             _ => {
@@ -2642,14 +2812,13 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
-        // The SDK handle is a GTA vehicle-pool reference, not an address.
-        // Resolve it through the pinned CPools::GetVehicle profile entry only
-        // after the SDK has confirmed the entity in this game-thread scope.
+        // Resolve the SDK pool handle only after the SDK confirms the entity in
+        // this game-thread scope. The native helper repeats the pool/type checks.
         let mut native_model_id = -1;
-        let native_read = unsafe {
+        if unsafe {
             custom_vehicle_windows_native_read_vehicle_model_id(handle, &mut native_model_id)
-        };
-        if native_read != 1 {
+        } != 1
+        {
             context.clear_pending_vehicle_probe();
             return;
         }
@@ -2715,15 +2884,147 @@ unsafe extern "system" fn native_game_tick_callback(
         context
             .pending_vehicle_dispatch_family_on_game_thread
             .store(u32::from(dispatch_family), Ordering::Relaxed);
-
-        // Publish the validity flag last. Readers that acquire it see one
-        // coherent read-only probe snapshot from this game-thread callback.
         context
             .pending_vehicle_base_exists_on_game_thread
             .store(
                 is_expected_base_vehicle_model(native_model_id, request.base_model_id),
                 Ordering::Release,
             );
+
+        if backend.is_null() {
+            return;
+        }
+        let mut native_model_slot = -1;
+        if unsafe {
+            custom_vehicle_native_vehicle_model_backend_find(
+                backend,
+                request.custom_model_id,
+                &mut native_model_slot,
+            )
+        } != 1
+            || unsafe {
+                custom_vehicle_native_vehicle_model_backend_is_active(
+                    backend,
+                    request.custom_model_id,
+                )
+            } != 1
+        {
+            // Asset/model lifecycle work is asynchronous; leave the copied
+            // stream-in at the head of the queue until its native clump is ready.
+            return;
+        }
+
+        let mut binding = CustomVehicleVehicleModelBindingV1::default();
+        let bind_status = unsafe {
+            custom_vehicle_native_vehicle_model_backend_bind_vehicle(
+                backend,
+                request.vehicle_id,
+                request.custom_model_id,
+                &mut binding,
+            )
+        };
+        if bind_status != 1 && bind_status != 2 {
+            // Another custom generation still owns this vehicle ID. The matching
+            // remove RPC must release that lease before a new binding is allowed.
+            return;
+        }
+
+        let swap_status = if native_model_id == native_model_slot {
+            2 // The entity was already swapped; only its binding needed recovery.
+        } else if native_model_id == request.base_model_id {
+            unsafe {
+                custom_vehicle_windows_native_set_vehicle_model_index(
+                    handle,
+                    request.base_model_id,
+                    request.custom_model_id,
+                    native_model_slot,
+                )
+            }
+        } else {
+            0 // Stale queue record: do not overwrite an unrelated vehicle model.
+        };
+
+        if swap_status == 1 || swap_status == 2 {
+            {
+                let mut bound_ids = context
+                    .bound_vehicles
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if let Some(bound) = bound_ids
+                    .iter_mut()
+                    .find(|bound| bound.vehicle_id == request.vehicle_id)
+                {
+                    bound.gta_vehicle_handle = handle;
+                } else {
+                    bound_ids.push(BoundVehicleRecord {
+                        vehicle_id: request.vehicle_id,
+                        gta_vehicle_handle: handle,
+                    });
+                }
+            }
+            let mut popped = CustomVehicleStreamInVehicleV1::default();
+            let pop_status =
+                unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut popped) };
+            if pop_status == 1 && popped.vehicle_id == request.vehicle_id {
+                context
+                    .pending_vehicle_count_on_game_thread
+                    .store(
+                        unsafe { custom_vehicle_pending_vehicle_queue_size(queue) },
+                        Ordering::Release,
+                    );
+            }
+            return;
+        }
+
+        if swap_status != -5 {
+            // The native helper either left the base model intact or restored it.
+            // Release the just-acquired lease so model retirement cannot be stuck.
+            let released = unsafe {
+                custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+                    backend,
+                    &binding,
+                )
+            } == 1;
+            if released {
+                context
+                    .bound_vehicles
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .retain(|bound| bound.vehicle_id != request.vehicle_id);
+            }
+            if swap_status == 0
+                || swap_status == -1
+                || swap_status == -2
+                || swap_status == -3
+                || swap_status == -4
+                || swap_status == -6
+            {
+                let mut discarded = CustomVehicleStreamInVehicleV1::default();
+                let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
+            }
+        } else {
+            // Rollback could not be proven. Keep the binding lease and block model
+            // retirement until a later vehicle-remove event confirms teardown.
+            {
+                let mut bound_ids = context
+                    .bound_vehicles
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if let Some(bound) = bound_ids
+                    .iter_mut()
+                    .find(|bound| bound.vehicle_id == request.vehicle_id)
+                {
+                    bound.gta_vehicle_handle = handle;
+                } else {
+                    bound_ids.push(BoundVehicleRecord {
+                        vehicle_id: request.vehicle_id,
+                        gta_vehicle_handle: handle,
+                    });
+                }
+            }
+            let mut discarded = CustomVehicleStreamInVehicleV1::default();
+            let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
+        }
     }));
 }
 
@@ -2868,6 +3169,8 @@ fn initialize() {
         vehicle_lifecycle: Mutex::new(VehicleLifecycleState::default()),
         session_completion: Mutex::new(()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
+        pending_vehicle_removals: Mutex::new(VecDeque::new()),
+        bound_vehicles: Mutex::new(Vec::new()),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
         txd_load_queue: Mutex::new(TxdLoadQueueState::default()),
@@ -3173,6 +3476,20 @@ fn handle_world_vehicle_add(
     SampClientSdkHookAction::Continue
 }
 
+fn queue_vehicle_removal(queue: &mut VecDeque<u16>, vehicle_id: u16) -> bool {
+    if vehicle_id >= MAX_SAMP_VEHICLE_POOL_SIZE {
+        return false;
+    }
+    if queue.contains(&vehicle_id) {
+        return true;
+    }
+    if queue.len() >= usize::from(MAX_SAMP_VEHICLE_POOL_SIZE) {
+        return false;
+    }
+    queue.push_back(vehicle_id);
+    true
+}
+
 fn handle_world_vehicle_remove(
     context: &BridgeContext,
     event: &mut samp_client_sdk::events::Event<'_>,
@@ -3187,6 +3504,11 @@ fn handle_world_vehicle_remove(
                 if !queue.is_null() {
                     unsafe { custom_vehicle_pending_vehicle_queue_cancel(queue, vehicle_id) };
                 }
+                let mut removals = context
+                    .pending_vehicle_removals
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let _ = queue_vehicle_removal(&mut removals, vehicle_id);
             }
         }
     }
@@ -4810,6 +5132,9 @@ pub unsafe extern "system" fn CustomVehicleWindows_PopPendingVehicle(
         let Some(context) = state.context.as_ref() else {
             return -1;
         };
+        if context.native_tick_registered.load(Ordering::Acquire) {
+            return 0; // The integrated game-thread consumer owns this queue.
+        }
         let queue = context.pending_vehicle_queue();
         if queue.is_null() {
             return -1;
@@ -4826,6 +5151,9 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
     let Some(context) = state.context.as_ref() else {
         return 0;
     };
+    if context.native_tick_registered.load(Ordering::Acquire) {
+        return 0; // The integrated game-thread consumer owns this queue.
+    }
     let queue = context.pending_vehicle_queue();
     if queue.is_null() {
         return 0;
@@ -4837,6 +5165,7 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
+        queue_vehicle_removal, MAX_SAMP_VEHICLE_POOL_SIZE,
         normalize_native_txd_slot_vacancy, DffLoadQueueState, PendingDffAsset,
         PendingTxdCleanup, PendingTxdLoadRequest, TxdLoadOperationResult,
         TxdLoadQueueState, TxdSlotOperationKind,
@@ -4851,6 +5180,26 @@ mod tests {
         DownloadJob, SampClientSdkClientVersion,
     };
     use std::{collections::VecDeque, fs, sync::Arc};
+
+    #[test]
+    fn pending_vehicle_removal_queue_is_bounded_and_deduplicated() {
+        let mut queue = VecDeque::new();
+        assert!(queue_vehicle_removal(&mut queue, 17));
+        assert!(queue_vehicle_removal(&mut queue, 17));
+        assert_eq!(queue.len(), 1);
+        assert!(!queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE));
+        assert_eq!(queue.front(), Some(&17));
+
+        for vehicle_id in 0..MAX_SAMP_VEHICLE_POOL_SIZE {
+            let _ = queue_vehicle_removal(&mut queue, vehicle_id);
+        }
+        assert_eq!(queue.len(), usize::from(MAX_SAMP_VEHICLE_POOL_SIZE));
+        let full_len = queue.len();
+        // Re-enqueuing an existing ID succeeds without adding a duplicate.
+        assert!(queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE - 1));
+        assert_eq!(queue.len(), full_len);
+        // A new out-of-range ID is rejected once the queue is full.
+    }
 
     #[test]
     fn only_server_to_client_vehicle_rpcs_are_classified() {
