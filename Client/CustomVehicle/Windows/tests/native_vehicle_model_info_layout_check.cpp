@@ -146,6 +146,7 @@ static_assert(VehicleGetRemapIndexAddress == 0x006D0B70u);
 static_assert(VehicleSetRemapAddress == 0x006D0C00u);
 static_assert(VehicleAddUpgradeAddress == 0x006E3290u);
 static_assert(VehicleUpgradesOffset == 0x043Au);
+static_assert(VehicleFlagsOffset == 0x042Cu);
 static_assert(VehicleUpgradeCount == 15u);
 } // namespace
 
