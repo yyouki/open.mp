@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <custom_vehicle_windows_native.hpp>
+#include <custom_vehicle_windows_vehicle_dispatch.hpp>
 #include <custom_vehicle_windows_rw_stream.hpp>
 #include <gta_sa_vehicle_model_info_layout.hpp>
 #include <custom_vehicle_windows_txd_pool.hpp>
@@ -42,27 +43,6 @@ inline constexpr std::uintptr_t RpClumpStreamReadAddress = 0x0074B420u;
 inline constexpr std::uintptr_t RpClumpDestroyAddress = 0x0074A310u;
 inline constexpr std::uintptr_t VehicleModelInfoSetClumpAddress = 0x004C95C0u;
 inline constexpr std::uintptr_t VehicleModelInfoDeleteRwObjectAddress = 0x004C9890u;
-inline constexpr std::uintptr_t VehicleDeleteRwObjectAddress = 0x006D6410u;
-inline constexpr std::uintptr_t VehicleSetModelIndexAddress = 0x006D6A40u;
-inline constexpr std::uintptr_t AutomobileSetModelIndexAddress = 0x006A6590u;
-inline constexpr std::uintptr_t BikeSetModelIndexAddress = 0x006B8970u;
-inline constexpr std::uintptr_t BoatSetModelIndexAddress = 0x006F1140u;
-inline constexpr std::uintptr_t TrainSetModelIndexAddress = 0x006F5530u;
-
-// GTA SA 1.0 US vehicle vftable addresses from gta-reversed. Derived classes
-// inherit one of the four specialised SetModelIndex implementations below.
-inline constexpr std::uintptr_t VehicleVtableAddress = 0x00871E80u;
-inline constexpr std::uintptr_t AutomobileVtableAddress = 0x00871120u;
-inline constexpr std::uintptr_t PlaneVtableAddress = 0x00871948u;
-inline constexpr std::uintptr_t HeliVtableAddress = 0x00871680u;
-inline constexpr std::uintptr_t MonsterTruckVtableAddress = 0x008717D8u;
-inline constexpr std::uintptr_t QuadBikeVtableAddress = 0x00871AE8u;
-inline constexpr std::uintptr_t TrailerVtableAddress = 0x00871C28u;
-inline constexpr std::uintptr_t BikeVtableAddress = 0x00871360u;
-inline constexpr std::uintptr_t BmxVtableAddress = 0x00871528u;
-inline constexpr std::uintptr_t BoatVtableAddress = 0x008721A0u;
-inline constexpr std::uintptr_t TrainVtableAddress = 0x00872370u;
-
 inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -515,17 +495,17 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, VehicleDeleteRwObjectAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, VehicleSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, AutomobileSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::AutomobileSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, BikeSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::BikeSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, BoatSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::BoatSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, TrainSetModelIndexAddress);
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::TrainSetModelIndexAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1973,40 +1953,16 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
         return -2;
     }
 
-    std::uintptr_t set_model_index_address = 0u;
-    if (vtable == VehicleVtableAddress)
-    {
-        set_model_index_address = VehicleSetModelIndexAddress;
-    }
-    else if (vtable == AutomobileVtableAddress
-        || vtable == PlaneVtableAddress
-        || vtable == HeliVtableAddress
-        || vtable == MonsterTruckVtableAddress
-        || vtable == QuadBikeVtableAddress
-        || vtable == TrailerVtableAddress)
-    {
-        set_model_index_address = AutomobileSetModelIndexAddress;
-    }
-    else if (vtable == BikeVtableAddress || vtable == BmxVtableAddress)
-    {
-        set_model_index_address = BikeSetModelIndexAddress;
-    }
-    else if (vtable == BoatVtableAddress)
-    {
-        set_model_index_address = BoatSetModelIndexAddress;
-    }
-    else if (vtable == TrainVtableAddress)
-    {
-        set_model_index_address = TrainSetModelIndexAddress;
-    }
-    else
+    const std::uintptr_t set_model_index_address =
+        custom_vehicle::gta_sa::vehicle::resolveSetModelIndexFunction(vtable);
+    if (set_model_index_address == 0u)
     {
         return -4; // Unknown or third-party vehicle vtable: do not guess its class.
     }
 
     using DeleteRwObjectFunction = void (__thiscall*)(void*);
     using SetModelIndexFunction = void (__thiscall*)(void*, std::uint32_t);
-    reinterpret_cast<DeleteRwObjectFunction>(VehicleDeleteRwObjectAddress)(vehicle);
+    reinterpret_cast<DeleteRwObjectFunction>(custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)(vehicle);
     reinterpret_cast<SetModelIndexFunction>(set_model_index_address)(
         vehicle,
         static_cast<std::uint32_t>(native_model_slot));
