@@ -331,16 +331,20 @@ non-destructive peek, maps the queue-head SA-MP ID to a GTA vehicle handle, and
 checks entity existence in its scoped context. After that, the Windows x86 helper
 uses the exact GTA SA 1.0 US `CPools::GetVehicle(handle)` entry to read the
 current entity model ID and verifies it against the expected base ID. No pointer
-is retained or exposed. The record remains queued and no entity is mutated.
-The lifecycle controller is still not connected to concrete GTA model-info,
-streaming, RenderWare, clump-attachment, or vehicle-swap operations.
+is retained or exposed. The record remains queued until its model-info clone and DFF clump are active.
+The Rust lifecycle controller then acquires a generation-safe vehicle binding
+and invokes the native class-specific model setter on the verified game thread.
+The helper rejects unknown vtables and verifies the expected base model, custom
+model ownership, and native slot before changing the entity. Vehicle upgrades
+and remap state are snapshotted before the old RW object is deleted and restored
+after the custom model is created; if an upgrade cannot be restored, the helper
+attempts to rebuild the original base vehicle and its appearance.
 
-Consequently, the stock client can construct the compatible base vehicle. The
-Windows x86 native accessor now contains guarded model-info clone and DFF
-memory-load/unload primitives, but these functions are not yet called by the
-Rust lifecycle controller or download worker. There is still no automatic
-stream-in attachment or spawned-vehicle model replacement. This remains a
-native implementation milestone, not an end-to-end working renderer.
+RPC 165 removal is deferred until the entity no longer references the leased
+custom slot. Only then is the exact binding token released, allowing model
+retirement. This completes the first integrated stream-in/model-swap path for
+the pinned GTA SA 1.0 US x86 profile, but does not establish runtime correctness
+until tested inside the actual game process.
 
 ### Native DFF memory-loader primitives
 
@@ -374,8 +378,10 @@ immutable DFF buffer in a bounded queue tagged with the originating connection
 generation; the game-thread callback waits for native TXD readiness, parses and
 attaches the clump, and only then marks the model lifecycle stage attached.
 Disconnect invalidates stale generations and retires models on the game thread.
-This is still not a spawned-vehicle model swap, and actual in-game validation
-with collision-bearing and collision-free DFFs remains required.
+The stream-in path now swaps the spawned vehicle through the recognised
+class-specific setter and preserves installed upgrades/remap state. Actual
+in-game validation with collision-bearing and collision-free DFFs, repeated
+stream-in/out, and vehicle-pool reuse remains required.
 
 ### Reference lifecycle from MTA (design evidence only)
 
@@ -648,12 +654,14 @@ contains Ped and Object model-info registration paths, but no equivalent
 vehicle registration function. Vehicle registration must be implemented
 separately.
 
-The remaining implementation needs the verified game-thread consumer,
-base-vehicle model-info cloning and initialization, TXD/DFF/animation ownership,
-GTA streaming lifecycle, safe vehicle-entity model replacement, per-vehicle
-leases, and cleanup of references such as detached car parts. The RPC 164/165
-handoff is implemented; none of those concrete native renderer operations is
-implemented yet, and no guessed native function addresses are used.
+The remaining implementation work is controlled runtime validation of the
+native loader, model swap, collision-bearing and collision-free DFFs, upgrade
+and remap restoration, vehicle removal/reuse, and repeated manifest replacement.
+Animation-block ownership, detached car-part references, and server-side
+vehicle state parity also need dedicated audits. The current native path remains
+strictly limited to the exact GTA SA 1.0 US Windows x86 executable; Android/AML,
+other architectures, other GTA executable revisions, and other SA-MP clients
+still need separate verified backends.
 
 The custom vehicle extension uses a separate RPC block (220-227). Native
 SA-MP/0.3.DL artwork messages (179 and 181-189) are forwarded unchanged to the
@@ -696,13 +704,13 @@ mappings. Shutdown returns failure while an operation is queued/processing or
 any TXD mapping remains reserved. Release the mappings and retry shutdown; this
 prevents unloading the ASI while it still owns native TXD slots.
 
-At this stage allocation creates only an empty native TXD pool entry. It does
-not read or parse a TXD stream, set a loaded streaming state, create a DFF/clump,
-register GTA vehicle model info, or swap live vehicles. Releasing an empty entry
-uses the narrow rollback path. A future loaded-TXD implementation must first
-complete the audited `CStreaming::RemoveModel`/dictionary/parent-reference
-teardown, remove the pool entry, and reset the matching streaming record before
-the registry release can succeed. This API remains limited to the exact GTA SA
+This standalone manual allocation export creates only an empty native TXD
+pool entry. It does not itself parse a TXD, create a DFF/clump, register model
+info, or swap a vehicle; those operations are handled by the separate automatic
+asset/lifecycle queue described above. Releasing a never-loaded empty entry
+uses the narrow rollback path. A loaded entry can be retired only after the
+audited `CStreaming::RemoveModel`/dictionary/parent-reference teardown removes
+the pool entry and resets its matching streaming record. This API remains limited to the exact GTA SA
 1.0 US x86 executable profile; it does not enable native allocation on Android,
 AML, other architectures, or other GTA executable revisions.
 
