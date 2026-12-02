@@ -233,6 +233,22 @@ pub struct CustomVehicleStreamInVehicleV1 {
     pub body_colour2: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CustomVehicleVehicleModelBindingV1 {
+    vehicle_id: u16,
+    reserved: u16,
+    custom_model_id: i32,
+    native_model_slot: i32,
+    reserved2: u32,
+    generation: u64,
+}
+
+// Keep this ABI in lock-step with custom_vehicle_vehicle_model_binding_v1 in bridge.h.
+const _: [(); 24] = [(); std::mem::size_of::<CustomVehicleVehicleModelBindingV1>()];
+const _: [(); 4] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, custom_model_id)];
+const _: [(); 16] = [(); std::mem::offset_of!(CustomVehicleVehicleModelBindingV1, generation)];
+
 // Keep this ABI in lock-step with custom_vehicle_stream_in_vehicle_v1 in bridge.h.
 const _: [(); 76] = [(); std::mem::size_of::<CustomVehicleStreamInVehicleV1>()];
 const _: [(); 12] = [(); std::mem::offset_of!(CustomVehicleStreamInVehicleV1, position)];
@@ -289,6 +305,12 @@ unsafe extern "C" {
     fn custom_vehicle_windows_native_read_vehicle_model_id(
         gta_vehicle_handle: i32,
         output_model_id: *mut i32,
+    ) -> i32;
+    fn custom_vehicle_windows_native_set_vehicle_model_index(
+        gta_vehicle_handle: i32,
+        expected_base_model_id: i32,
+        custom_model_id: i32,
+        native_model_slot: i32,
     ) -> i32;
     fn custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot: i32) -> i32;
     fn custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot: i32) -> i32;
@@ -358,6 +380,21 @@ unsafe extern "C" {
     fn custom_vehicle_native_vehicle_model_backend_is_active(
         backend: *const CustomVehicleNativeVehicleModelBackend,
         custom_model_id: i32,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_bind_vehicle(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        custom_model_id: i32,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+        backend: *const CustomVehicleNativeVehicleModelBackend,
+        vehicle_id: u16,
+        output: *mut CustomVehicleVehicleModelBindingV1,
+    ) -> i32;
+    fn custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
+        backend: *mut CustomVehicleNativeVehicleModelBackend,
+        binding: *const CustomVehicleVehicleModelBindingV1,
     ) -> i32;
 
     fn custom_vehicle_native_txd_slot_registry_create(
@@ -975,6 +1012,7 @@ struct BridgeContext {
     vehicle_lifecycle: Mutex<VehicleLifecycleState>,
     session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
+    pending_vehicle_removals: Mutex<VecDeque<u16>>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
     txd_load_queue: Mutex<TxdLoadQueueState>,
@@ -2787,6 +2825,7 @@ fn initialize() {
         vehicle_lifecycle: Mutex::new(VehicleLifecycleState::default()),
         session_completion: Mutex::new(()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
+        pending_vehicle_removals: Mutex::new(VecDeque::new()),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
         txd_load_queue: Mutex::new(TxdLoadQueueState::default()),
