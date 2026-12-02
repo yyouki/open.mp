@@ -80,11 +80,14 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   helper resolves the entity through `CPools::GetVehicle`, verifies its pool
   type and model ID, checks the custom model-info ownership ledger, and dispatches
   the matching GTA `SetModelIndex` implementation. The whitelist covers
-  `CVehicle`, `CAutomobile` and its known derived vtables, `CBike`/`CBmx`,
-  `CBoat`, and `CTrain`; unknown or third-party vtables fail closed.
-  Before replacing the RW object, it snapshots and restores the vehicle's
-  installed upgrades, remap index, and vehicle flag word. It never returns or
-  stores a GTA pointer.
+  ten concrete audited vehicle vtables: `CAutomobile` and its supported
+  derived classes, `CBike`/`CBmx`, `CBoat`, and `CTrain`. The generic
+  `CVehicle` base and unknown/third-party vtables are rejected. Before
+  mutation, live vtable slots 5 and 8 must still point to the expected
+  class-specific `SetModelIndex` and `CVehicle::DeleteRwObject` functions.
+  Writable memory is required for the saved upgrade array and vehicle flags.
+  The helper snapshots and restores installed upgrades, remap index, and the
+  vehicle flag word. It never returns or stores a GTA pointer.
 - Exposes `CustomVehicleWindows_PendingVehicleBaseExistsOnGameThread`,
   `CustomVehicleWindows_PendingVehicleIdOnGameThread`,
   `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`, and
