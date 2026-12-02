@@ -2917,7 +2917,11 @@ unsafe extern "system" fn native_game_tick_callback(
         // Do not acquire a vehicle lease or invoke the mutating setter unless
         // the current game-thread preflight passed. The native setter repeats
         // this check independently so stale diagnostics can never authorize a swap.
-        if preflight_status != 1 && native_model_id != native_model_slot {
+        if !vehicle_swap_preflight_allows_binding(
+            preflight_status,
+            native_model_id,
+            native_model_slot,
+        ) {
             // A vehicle already using this active custom slot needs no mutation;
             // allow only the idempotent binding-recovery path below. Every actual
             // base-to-custom swap still requires a successful current preflight.
@@ -3492,6 +3496,15 @@ fn handle_world_vehicle_add(
     }
 
     SampClientSdkHookAction::Continue
+}
+
+fn vehicle_swap_preflight_allows_binding(
+    preflight_status: i32,
+    current_model_id: i32,
+    native_model_slot: i32,
+) -> bool {
+    preflight_status == 1
+        || (native_model_slot >= 612 && current_model_id == native_model_slot)
 }
 
 fn queue_vehicle_removal(queue: &mut VecDeque<u16>, vehicle_id: u16) -> bool {
@@ -5183,8 +5196,9 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 mod tests {
     use super::{
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
-        queue_vehicle_removal, MAX_SAMP_VEHICLE_POOL_SIZE,
-        normalize_native_txd_slot_vacancy, DffLoadQueueState, PendingDffAsset,
+        queue_vehicle_removal, vehicle_swap_preflight_allows_binding,
+        MAX_SAMP_VEHICLE_POOL_SIZE, normalize_native_txd_slot_vacancy,
+        DffLoadQueueState, PendingDffAsset,
         PendingTxdCleanup, PendingTxdLoadRequest, TxdLoadOperationResult,
         TxdLoadQueueState, TxdSlotOperationKind,
         TxdSlotOperationRequest, TxdSlotOperationResult, TxdSlotOperationState,
@@ -5198,6 +5212,18 @@ mod tests {
         DownloadJob, SampClientSdkClientVersion,
     };
     use std::{collections::VecDeque, fs, sync::Arc};
+
+    #[test]
+    fn vehicle_binding_requires_preflight_unless_already_using_custom_slot() {
+        assert!(vehicle_swap_preflight_allows_binding(1, 411, 612));
+        assert!(!vehicle_swap_preflight_allows_binding(0, 411, 612));
+        assert!(!vehicle_swap_preflight_allows_binding(-2, 411, 612));
+
+        // An already-swapped entity is allowed only for idempotent lease recovery.
+        assert!(vehicle_swap_preflight_allows_binding(0, 612, 612));
+        assert!(vehicle_swap_preflight_allows_binding(-2, 612, 612));
+        assert!(!vehicle_swap_preflight_allows_binding(1, 411, 611));
+    }
 
     #[test]
     fn pending_vehicle_removal_queue_is_bounded_and_deduplicated() {
