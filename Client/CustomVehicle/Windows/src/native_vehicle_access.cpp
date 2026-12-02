@@ -1993,7 +1993,15 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
         return -2;
     }
     std::memcpy(&vtable, vehicle, sizeof(vtable));
-    if (!isCommittedReadableRange(reinterpret_cast<const void*>(vtable), sizeof(void*)))
+    constexpr auto SetModelIndexSlotOffset =
+        custom_vehicle::gta_sa::vehicle::VehicleSetModelIndexVtableSlot * sizeof(std::uint32_t);
+    constexpr auto DeleteRwObjectSlotOffset =
+        custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectVtableSlot * sizeof(std::uint32_t);
+    constexpr auto RequiredVtableBytes = DeleteRwObjectSlotOffset + sizeof(std::uint32_t);
+    if (vtable == 0u
+        || RequiredVtableBytes > std::numeric_limits<std::uintptr_t>::max() - vtable
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(vtable), RequiredVtableBytes))
     {
         return -2;
     }
@@ -2002,7 +2010,26 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
         custom_vehicle::gta_sa::vehicle::resolveSetModelIndexFunction(vtable);
     if (set_model_index_address == 0u)
     {
-        return -4; // Unknown or third-party vehicle vtable: do not guess its class.
+        return -4; // Unknown, generic, or third-party vehicle vtable: fail closed.
+    }
+
+    // Check the live virtual entries, not only the vtable's address. This also
+    // rejects runtime hooks that replace either audited dispatch target.
+    std::uint32_t live_set_model_index_address = 0u;
+    std::uint32_t live_delete_rw_object_address = 0u;
+    std::memcpy(
+        &live_set_model_index_address,
+        reinterpret_cast<const void*>(vtable + SetModelIndexSlotOffset),
+        sizeof(live_set_model_index_address));
+    std::memcpy(
+        &live_delete_rw_object_address,
+        reinterpret_cast<const void*>(vtable + DeleteRwObjectSlotOffset),
+        sizeof(live_delete_rw_object_address));
+    if (live_set_model_index_address != set_model_index_address
+        || live_delete_rw_object_address
+            != custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)
+    {
+        return -4; // Live slot 5/8 no longer matches the pinned class profile.
     }
 
     using DeleteRwObjectFunction = void (__thiscall*)(void*);
