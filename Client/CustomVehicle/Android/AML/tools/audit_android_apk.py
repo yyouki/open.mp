@@ -280,7 +280,13 @@ def _parse_binary_manifest(data: bytes) -> dict[str, Any]:
                     )
                     if name not in ("package", "split", "versionCode", "versionCodeMajor", "versionName"):
                         continue
-                    if namespace != expected_namespace:
+                    if (
+                        namespace != expected_namespace
+                        and not (
+                            name in ("versionCode", "versionCodeMajor", "versionName")
+                            and namespace is None
+                        )
+                    ):
                         continue
 
                     raw_value = _string_at(strings, raw_index)
