@@ -2045,7 +2045,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
         + custom_vehicle::gta_sa::vehicle::VehicleUpgradesOffset;
     auto* vehicle_flags_address = vehicle_bytes
         + custom_vehicle::gta_sa::vehicle::VehicleFlagsOffset;
-    if (!isCommittedReadableRange(vehicle_flags_address, sizeof(std::uint32_t)))
+    if (!isCommittedWritableRange(vehicle_flags_address, sizeof(std::uint32_t)))
     {
         return -2;
     }
