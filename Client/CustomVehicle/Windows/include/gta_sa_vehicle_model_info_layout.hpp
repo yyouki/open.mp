@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -68,7 +69,12 @@ struct StreamingInfoLayout
 };
 
 // The fixed 0x20-byte CBaseModelInfo prefix of CVehicleModelInfo.
+// Bit 5 is bDoWeOwnTheColModel; bit 11 is the ClumpModelInfo
+// bOwnsCollisionModel flag that gates collision deletion during DeleteRwObject.
+inline constexpr std::uint16_t BaseModelInfoDontWriteZBufferFlag = 1u << 3;
 inline constexpr std::uint16_t BaseModelInfoOwnsCollisionModelFlag = 1u << 5;
+inline constexpr std::uint16_t BaseModelInfoIsLodFlag = 1u << 7;
+inline constexpr std::uint16_t ClumpModelInfoOwnsLoadedCollisionFlag = 1u << 11;
 
 struct BaseModelInfoLayout
 {
@@ -137,6 +143,106 @@ inline constexpr std::size_t VehicleStructurePoolInitialCapacity = 50;
 // Profile guard copied from the pinned GTA SA 1.0 US reverse-engineered vtable.
 // This is evidence only; it is not a callable function address.
 inline constexpr std::uint32_t VehicleModelInfoVTableAddress = 0x0085C5C8;
+
+// SetModelIndex is the sixth pointer in CEntity's vtable: CPlaceable's
+// virtual destructor occupies slot 0, followed by Add, Add(rect), Remove,
+// SetIsStatic, then SetModelIndex. DeleteRwObject is slot 8 after
+// SetModelIndexNoCreate and CreateRwObject. These entries are pinned to the
+// GTA SA 1.0 US reverse-engineered source and used only for read-only preflight.
+inline constexpr std::size_t VehicleEntitySetModelIndexVtableSlot = 5;
+inline constexpr std::size_t VehicleEntityDeleteRwObjectVtableSlot = 8;
+inline constexpr std::uint32_t VehicleEntityDeleteRwObjectAddress = 0x006D6410u;
+
+enum class VehicleEntityDispatchFamily : std::uint8_t
+{
+    Unknown = 0,
+    Automobile = 1,
+    Bike = 2,
+    Boat = 3,
+    Train = 4
+};
+
+enum class VehicleModelType : std::int32_t
+{
+    Automobile = 0,
+    MonsterTruck = 1,
+    Quad = 2,
+    Heli = 3,
+    Plane = 4,
+    Boat = 5,
+    Train = 6,
+    FakeHeli = 7,
+    FakePlane = 8,
+    Bike = 9,
+    Bmx = 10,
+    Trailer = 11
+};
+
+struct VehicleEntityDispatchProfile
+{
+    std::uint32_t vtable_address = 0;
+    std::uint32_t set_model_index_address = 0;
+    std::uint32_t delete_rw_object_address = 0;
+    VehicleEntityDispatchFamily family = VehicleEntityDispatchFamily::Unknown;
+};
+
+// CAutomobile-derived classes share CAutomobile::SetModelIndex, while
+// CBmx inherits CBike::SetModelIndex. Each concrete vtable is still listed
+// explicitly so an unknown subclass is never accepted by family resemblance.
+inline constexpr std::array<VehicleEntityDispatchProfile, 10>
+    VehicleEntityDispatchProfiles {{
+        { 0x00871120u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CAutomobile
+        { 0x008717D8u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CMonsterTruck
+        { 0x00871AE8u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CQuadBike
+        { 0x00871680u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CHeli
+        { 0x00871948u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CPlane
+        { 0x00871C28u, 0x006A6590u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Automobile }, // CTrailer
+        { 0x00871360u, 0x006B8970u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Bike },       // CBike
+        { 0x00871528u, 0x006B8970u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Bike },       // CBmx
+        { 0x008721A0u, 0x006F1140u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Boat },       // CBoat
+        { 0x00872370u, 0x006F5530u, VehicleEntityDeleteRwObjectAddress, VehicleEntityDispatchFamily::Train }       // CTrain
+    }};
+
+constexpr VehicleEntityDispatchProfile vehicleEntityDispatchProfile(
+    std::uint32_t vtable_address) noexcept
+{
+    for (const auto& profile : VehicleEntityDispatchProfiles)
+    {
+        if (profile.vtable_address == vtable_address)
+        {
+            return profile;
+        }
+    }
+    return {};
+}
+
+constexpr bool isVehicleTypeCompatibleWithDispatchFamily(
+    std::int32_t vehicle_type,
+    VehicleEntityDispatchFamily family) noexcept
+{
+    switch (family)
+    {
+        case VehicleEntityDispatchFamily::Automobile:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Automobile)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::MonsterTruck)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Quad)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Heli)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Plane)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::FakeHeli)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::FakePlane)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Trailer);
+        case VehicleEntityDispatchFamily::Bike:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Bike)
+                || vehicle_type == static_cast<std::int32_t>(VehicleModelType::Bmx);
+        case VehicleEntityDispatchFamily::Boat:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Boat);
+        case VehicleEntityDispatchFamily::Train:
+            return vehicle_type == static_cast<std::int32_t>(VehicleModelType::Train);
+        case VehicleEntityDispatchFamily::Unknown:
+        default:
+            return false;
+    }
+}
 
 struct VehicleUpgradePositionLayout
 {
@@ -264,9 +370,12 @@ constexpr bool prepareVehicleModelInfoClone(
     auto& model_base = candidate.clump_model_info.base;
     model_base.reference_count = 0;
     model_base.texture_dictionary_index = txd_pool_slot;
-    // Keep the base collision pointer shared; the runtime must pin the base model until clone teardown.
-    // This clone must not free the base model's collision resource.
-    model_base.flags = static_cast<std::uint16_t>(model_base.flags & ~BaseModelInfoOwnsCollisionModelFlag);
+    // Keep the base collision pointer shared; the runtime pins the base model
+    // until clone teardown. Neither collision-ownership flag may claim that
+    // this clone owns the source model's collision resource.
+    constexpr std::uint16_t shared_collision_mask =
+        BaseModelInfoOwnsCollisionModelFlag | ClumpModelInfoOwnsLoadedCollisionFlag;
+    model_base.flags = static_cast<std::uint16_t>(model_base.flags & ~shared_collision_mask);
     // SetClump adds effects found in the new clump; do not inherit the base model's count.
     model_base.two_d_effect_count = 0;
     model_base.two_d_effect_index = -1;
