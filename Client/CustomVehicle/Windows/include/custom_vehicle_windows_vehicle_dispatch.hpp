@@ -17,6 +17,8 @@ inline constexpr std::uintptr_t VehicleAddUpgradeAddress = 0x006E3290u;
 inline constexpr std::size_t VehicleUpgradesOffset = 0x043Au;
 inline constexpr std::size_t VehicleFlagsOffset = 0x042Cu;
 inline constexpr std::size_t VehicleUpgradeCount = 15u;
+inline constexpr std::size_t VehicleSetModelIndexVtableSlot = 5u;
+inline constexpr std::size_t VehicleDeleteRwObjectVtableSlot = 8u;
 
 [[nodiscard]] constexpr std::uint32_t vehiclePoolIndexFromReference(
     std::int32_t reference) noexcept
