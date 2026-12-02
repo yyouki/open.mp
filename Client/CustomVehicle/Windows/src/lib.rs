@@ -5220,9 +5220,21 @@ mod tests {
 
     #[test]
     fn vehicle_binding_requires_preflight_unless_already_using_custom_slot() {
-        assert!(vehicle_swap_preflight_allows_binding(1, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT));
-        assert!(!vehicle_swap_preflight_allows_binding(0, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT));
-        assert!(!vehicle_swap_preflight_allows_binding(-2, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT));
+        assert!(vehicle_swap_preflight_allows_binding(
+            1,
+            411,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+        ));
+        assert!(!vehicle_swap_preflight_allows_binding(
+            0,
+            411,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+        ));
+        assert!(!vehicle_swap_preflight_allows_binding(
+            -2,
+            411,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
+        ));
 
         // An already-swapped entity is allowed only for idempotent lease recovery.
         assert!(vehicle_swap_preflight_allows_binding(
@@ -5235,7 +5247,11 @@ mod tests {
             FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
             FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT,
         ));
-        assert!(!vehicle_swap_preflight_allows_binding(1, 411, FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT - 1));
+        assert!(!vehicle_swap_preflight_allows_binding(
+            1,
+            411,
+            FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT - 1,
+        ));
     }
 
     #[test]
