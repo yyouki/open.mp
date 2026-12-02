@@ -8,7 +8,9 @@
 extern "C" {
 #endif
 
-#define CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION 2u
+#define CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION 3u
+#define CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE 63u
+#define CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES (1024u * 1024u)
 #define CUSTOM_VEHICLE_ANDROID_HOST_API_SYMBOL "custom_vehicle_android_get_host_api"
 #define CUSTOM_VEHICLE_ANDROID_HOST_PROVIDER_LIBRARY "libsamp.so"
 #define CUSTOM_VEHICLE_ANDROID_GAME_LIBRARY "libGTASA.so"
@@ -39,7 +41,9 @@ typedef enum custom_vehicle_android_host_status {
 
 typedef enum custom_vehicle_android_rpc_action {
     CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH = 0,
-    CUSTOM_VEHICLE_ANDROID_RPC_CONSUME = 1
+    CUSTOM_VEHICLE_ANDROID_RPC_CONSUME = 1,
+    CUSTOM_VEHICLE_ANDROID_RPC_REPLACE_PAYLOAD = 2,
+    CUSTOM_VEHICLE_ANDROID_RPC_REJECT = 3
 } custom_vehicle_android_rpc_action;
 
 typedef enum custom_vehicle_android_download_status {
@@ -59,12 +63,28 @@ typedef struct custom_vehicle_android_client_identity {
 } custom_vehicle_android_client_identity;
 
 /*
- * Incoming RPCs may run on a network thread; payload memory is borrowed.
- * Return PASS_THROUGH to continue the original handler chain, or CONSUME to
- * prevent the stock handler from receiving this extension RPC.
+ * Incoming RPCs may run on a network thread; the input payload is borrowed.
+ * The host supplies a writable replacement buffer and size output for the
+ * duration of this call. The callback must not retain any supplied pointer.
+ *
+ * PASS_THROUGH leaves the original payload unchanged. CONSUME suppresses the
+ * packet. REPLACE_PAYLOAD forwards replacement_payload[0..replacement_size)
+ * to the stock handler. REJECT drops the malformed/unsupported packet.
+ *
+ * For vehicle stream-in RPC 164, the host must provide at least
+ * CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE writable bytes: the shared
+ * adapter rewrites the custom model ID to its compatible base vehicle ID.
+ * The host must validate replacement_size <= replacement_capacity before
+ * using the replacement. Input and replacement sizes are capped at 1 MiB.
  */
 typedef int32_t (*custom_vehicle_android_rpc_handler)(
-    void* user_data, uint8_t rpc_id, const uint8_t* payload, size_t payload_size);
+    void* user_data,
+    uint8_t rpc_id,
+    const uint8_t* payload,
+    size_t payload_size,
+    uint8_t* replacement_payload,
+    size_t replacement_capacity,
+    size_t* replacement_size);
 
 /* Called once per frame/tick by the verified game thread. */
 typedef void (*custom_vehicle_android_game_thread_callback)(void* user_data);
