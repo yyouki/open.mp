@@ -1020,7 +1020,7 @@ struct BridgeContext {
     session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     pending_vehicle_removals: Mutex<VecDeque<u16>>,
-    bound_vehicle_ids: Mutex<Vec<BoundVehicleRecord>>,
+    bound_vehicles: Mutex<Vec<BoundVehicleRecord>>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
     txd_load_queue: Mutex<TxdLoadQueueState>,
@@ -2435,7 +2435,7 @@ impl BridgeContext {
             unsafe { custom_vehicle_pending_vehicle_queue_clear(queue) };
         }
         let bound_ids = self
-            .bound_vehicle_ids
+            .bound_vehicles
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
@@ -2685,7 +2685,7 @@ unsafe extern "system" fn native_game_tick_callback(
                         };
 
                         let saved_handle = context
-                            .bound_vehicle_ids
+                            .bound_vehicles
                             .lock()
                             .unwrap_or_else(|error| error.into_inner())
                             .iter()
@@ -2748,7 +2748,7 @@ unsafe extern "system" fn native_game_tick_callback(
 
         if !released_vehicle_ids.is_empty() {
             let mut bound_ids = context
-                .bound_vehicle_ids
+                .bound_vehicles
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             bound_ids.retain(|bound| !released_vehicle_ids.contains(&bound.vehicle_id));
@@ -2865,7 +2865,7 @@ unsafe extern "system" fn native_game_tick_callback(
         if swap_status == 1 || swap_status == 2 {
             {
                 let mut bound_ids = context
-                    .bound_vehicle_ids
+                    .bound_vehicles
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 if let Some(bound) = bound_ids
@@ -2905,7 +2905,7 @@ unsafe extern "system" fn native_game_tick_callback(
             } == 1;
             if released {
                 context
-                    .bound_vehicle_ids
+                    .bound_vehicles
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .retain(|bound| bound.vehicle_id != request.vehicle_id);
@@ -2919,7 +2919,7 @@ unsafe extern "system" fn native_game_tick_callback(
             // retirement until a later vehicle-remove event confirms teardown.
             {
                 let mut bound_ids = context
-                    .bound_vehicle_ids
+                    .bound_vehicles
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 if let Some(bound) = bound_ids
@@ -3082,7 +3082,7 @@ fn initialize() {
         session_completion: Mutex::new(()),
         pending_vehicles: AtomicPtr::new(pending_vehicles),
         pending_vehicle_removals: Mutex::new(VecDeque::new()),
-        bound_vehicle_ids: Mutex::new(Vec::new()),
+        bound_vehicles: Mutex::new(Vec::new()),
         txd_slot_registry: AtomicPtr::new(txd_slot_registry),
         txd_slot_operations: Mutex::new(TxdSlotOperationState::default()),
         txd_load_queue: Mutex::new(TxdLoadQueueState::default()),
