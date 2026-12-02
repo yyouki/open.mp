@@ -1006,6 +1006,13 @@ impl VehicleLifecycleState {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BoundVehicleRecord {
+    vehicle_id: u16,
+    gta_vehicle_handle: i32,
+    native_model_slot: i32,
+}
+
 struct BridgeContext {
     adapter: AtomicPtr<CustomVehicleAdapter>,
     vehicle_model_backend: AtomicPtr<CustomVehicleNativeVehicleModelBackend>,
@@ -1015,7 +1022,7 @@ struct BridgeContext {
     session_completion: Mutex<()>,
     pending_vehicles: AtomicPtr<CustomVehiclePendingVehicleQueue>,
     pending_vehicle_removals: Mutex<VecDeque<u16>>,
-    bound_vehicle_ids: Mutex<Vec<u16>>,
+    bound_vehicle_ids: Mutex<Vec<BoundVehicleRecord>>,
     txd_slot_registry: AtomicPtr<CustomVehicleNativeTxdSlotRegistry>,
     txd_slot_operations: Mutex<TxdSlotOperationState>,
     txd_load_queue: Mutex<TxdLoadQueueState>,
