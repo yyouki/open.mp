@@ -4,6 +4,7 @@
 
 #include <custom_vehicle_windows_native.hpp>
 #include <custom_vehicle_windows_rw_stream.hpp>
+#include <gta_sa_vehicle_model_info_layout.hpp>
 #include <custom_vehicle_windows_txd_pool.hpp>
 
 #include <array>
@@ -27,6 +28,7 @@ inline constexpr std::uintptr_t CStreamingRemoveModelAddress = 0x004089A0u;
 inline constexpr std::uintptr_t RwStreamOpenAddress = 0x007ECEF0u;
 inline constexpr std::uintptr_t RwStreamCloseAddress = 0x007ECE20u;
 inline constexpr std::uintptr_t KeyGenGetUppercaseKeyAddress = 0x0053CF30u;
+inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
 inline constexpr std::uint8_t EntityTypeMask = 0x07u;
@@ -68,6 +70,17 @@ struct TxdDefProbeLayout
     std::int16_t reference_count;
     std::int16_t parent_index;
     std::uint32_t name_hash;
+};
+
+struct VehicleStructurePoolProbeLayout
+{
+    void* storage;
+    void* slot_states;
+    std::uint32_t capacity;
+    std::int32_t last_free_slot;
+    std::uint8_t owns_allocations;
+    std::uint8_t deal_with_no_memory;
+    std::uint8_t reserved[2];
 };
 
 struct StreamingInfoProbeLayout
@@ -115,10 +128,23 @@ static_assert(offsetof(TxdPoolLayout, owns_allocations) == 0x10u);
 static_assert(offsetof(TxdPoolLayout, deal_with_no_memory) == 0x11u);
 static_assert(sizeof(TxdDefProbeLayout) == 0x0Cu);
 static_assert(sizeof(StreamingInfoProbeLayout) == 0x14u);
+static_assert(sizeof(VehicleStructurePoolProbeLayout) == 0x14u);
+static_assert(offsetof(VehicleStructurePoolProbeLayout, storage) == 0x00u);
+static_assert(offsetof(VehicleStructurePoolProbeLayout, slot_states) == 0x04u);
+static_assert(offsetof(VehicleStructurePoolProbeLayout, capacity) == 0x08u);
+static_assert(offsetof(VehicleStructurePoolProbeLayout, last_free_slot) == 0x0Cu);
+static_assert(offsetof(VehicleStructurePoolProbeLayout, owns_allocations) == 0x10u);
+static_assert(offsetof(VehicleStructurePoolProbeLayout, deal_with_no_memory) == 0x11u);
+static_assert(sizeof(custom_vehicle::gta_sa::VehicleModelInfoLayout) == 0x308u);
+static_assert(sizeof(custom_vehicle::gta_sa::VehicleStructureLayout) == 0x314u);
 static_assert(FirstTxdStreamingResourceId + TxdPoolSlotCount <= StreamingInfoEntryCount);
 
 inline constexpr std::uint32_t MinimumVehiclePoolCapacity = 110u;
 inline constexpr std::uint32_t MaximumVehiclePoolCapacity = 4096u;
+inline constexpr std::uint32_t VehicleStructurePoolExpectedCapacity = 50u;
+inline constexpr std::int32_t FirstDynamicVehicleModelInfoSlot = 612;
+inline constexpr std::int32_t LastVehicleModelInfoSlot =
+    static_cast<std::int32_t>(custom_vehicle::gta_sa::ModelInfoPointerTableCount - 1u);
 
 static_assert(offsetof(VehiclePoolLayout, storage) == 0x00u);
 static_assert(offsetof(VehiclePoolLayout, slot_states) == 0x04u);
@@ -599,6 +625,173 @@ bool isAllocatedTxdSlotEmptyAndSafe(
         && isTxdStreamingInfoInitialized(txd_pool_slot);
 }
 } // namespace
+
+namespace
+{
+bool readVehicleStructurePool(
+    VehicleStructurePoolProbeLayout& output,
+    std::uint8_t*& output_slot_states) noexcept
+{
+    output = VehicleStructurePoolProbeLayout {};
+    output_slot_states = nullptr;
+
+    const auto* pointer_address =
+        reinterpret_cast<const void*>(VehicleStructurePoolPointerAddress);
+    if (!isCommittedReadableRange(pointer_address, sizeof(void*)))
+    {
+        return false;
+    }
+
+    void* pool_address = nullptr;
+    std::memcpy(&pool_address, pointer_address, sizeof(pool_address));
+    if (!isCommittedReadableRange(pool_address, sizeof(VehicleStructurePoolProbeLayout)))
+    {
+        return false;
+    }
+
+    VehicleStructurePoolProbeLayout pool {};
+    std::memcpy(&pool, pool_address, sizeof(pool));
+    if (pool.capacity != VehicleStructurePoolExpectedCapacity
+        || pool.last_free_slot < -1
+        || pool.last_free_slot >= static_cast<std::int32_t>(VehicleStructurePoolExpectedCapacity)
+        || pool.owns_allocations != 1u
+        || pool.deal_with_no_memory > 1u)
+    {
+        return false;
+    }
+
+    constexpr std::size_t storage_bytes =
+        static_cast<std::size_t>(VehicleStructurePoolExpectedCapacity)
+        * sizeof(custom_vehicle::gta_sa::VehicleStructureLayout);
+    if (!isCommittedWritableRange(pool.storage, storage_bytes)
+        || !isCommittedWritableRange(pool.slot_states, VehicleStructurePoolExpectedCapacity))
+    {
+        return false;
+    }
+
+    output = pool;
+    output_slot_states = static_cast<std::uint8_t*>(pool.slot_states);
+    return true;
+}
+} // namespace
+
+namespace
+{
+bool isModelStreamingInfoInitialized(std::int32_t native_model_slot) noexcept
+{
+    if (native_model_slot < 0
+        || native_model_slot >= StreamingInfoEntryCount)
+    {
+        return false;
+    }
+
+    const auto offset =
+        static_cast<std::size_t>(native_model_slot) * sizeof(StreamingInfoProbeLayout);
+    if (offset > std::numeric_limits<std::uintptr_t>::max() - StreamingInfoTableAddress)
+    {
+        return false;
+    }
+
+    const auto* info_address =
+        reinterpret_cast<const void*>(StreamingInfoTableAddress + offset);
+    if (!isCommittedReadableRange(info_address, sizeof(StreamingInfoProbeLayout)))
+    {
+        return false;
+    }
+
+    StreamingInfoProbeLayout info {};
+    std::memcpy(&info, info_address, sizeof(info));
+    return info.next_index == -1
+        && info.previous_index == -1
+        && info.next_index_on_cd == -1
+        && info.flags == 0u
+        && info.image_id == 0u
+        && info.cd_offset == 0u
+        && info.cd_size == 0u
+        && info.load_state == StreamingLoadStateNotLoaded;
+}
+} // namespace
+
+extern "C" std::int32_t custom_vehicle_windows_native_is_model_info_slot_vacant(
+    std::int32_t native_model_slot) noexcept
+{
+    if (native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return -1;
+    }
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    constexpr std::uintptr_t table_base =
+        custom_vehicle::gta_sa::ModelInfoPointerTableAddress;
+    const auto offset = static_cast<std::uintptr_t>(native_model_slot) * sizeof(void*);
+    if (offset > std::numeric_limits<std::uintptr_t>::max() - table_base)
+    {
+        return -2;
+    }
+
+    const auto* slot_address = reinterpret_cast<const void*>(table_base + offset);
+    if (!isCommittedReadableRange(slot_address, sizeof(void*)))
+    {
+        return -2;
+    }
+
+    void* model_info = nullptr;
+    std::memcpy(&model_info, slot_address, sizeof(model_info));
+    if (model_info != nullptr)
+    {
+        return 0;
+    }
+
+    // The same numeric ID indexes CStreamingInfo. A null model-info pointer is
+    // not vacant if streaming still has archive metadata, list links, flags, or
+    // a pending/loaded state for this slot.
+    return isModelStreamingInfoInitialized(native_model_slot) ? 1 : 0;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+    std::int32_t* output_capacity,
+    std::int32_t* output_free_slots) noexcept
+{
+    if (output_capacity == nullptr
+        || output_free_slots == nullptr
+        || !isCommittedWritableRange(output_capacity, sizeof(*output_capacity))
+        || !isCommittedWritableRange(output_free_slots, sizeof(*output_free_slots))
+        || output_capacity == output_free_slots)
+    {
+        return -1;
+    }
+    *output_capacity = 0;
+    *output_free_slots = 0;
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    VehicleStructurePoolProbeLayout pool {};
+    std::uint8_t* slot_states = nullptr;
+    if (!readVehicleStructurePool(pool, slot_states))
+    {
+        return 0;
+    }
+
+    std::int32_t free_slots = 0;
+    for (std::uint32_t index = 0; index < pool.capacity; ++index)
+    {
+        if ((slot_states[index] & PoolSlotEmptyMask) != 0u)
+        {
+            ++free_slots;
+        }
+    }
+
+    *output_capacity = static_cast<std::int32_t>(pool.capacity);
+    *output_free_slots = free_slots;
+    return 1;
+}
 
 extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     std::int32_t gta_vehicle_handle,

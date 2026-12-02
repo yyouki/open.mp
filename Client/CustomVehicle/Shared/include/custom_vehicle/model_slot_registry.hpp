@@ -40,11 +40,14 @@ enum class ModelSlotReleaseResult
 /*
  * Maps server model IDs (30001-32767) to vacant GTA model-info IDs (612-19999).
  *
- * The vacancy callback must only inspect the native model-info table. It is
- * called while this registry is locked and must not call back into this class.
- * A slot may be released only after the native model-info pointer and every
- * resource owned by that model have been torn down. Active vehicle leases keep
- * a retiring mapping alive until the last vehicle using it is removed.
+ * The vacancy callback must inspect both the native model-info table entry
+ * and its same-index CStreamingInfo record. A slot is vacant only when the
+ * model-info pointer is null and the streaming record is in its initialized
+ * CStreamingInfo::Init state (unlinked, no archive metadata/flags, NOT_LOADED).
+ * It is called while this registry is locked and must not call back into this
+ * class. A slot may be released only after the native model-info pointer and
+ * every resource owned by that model have been torn down. Active vehicle
+ * leases keep a retiring mapping alive until the last vehicle using it is removed.
  *
  * This class never dereferences GTA memory and contains no executable
  * addresses. The Windows native backend supplies the table-inspection callback.

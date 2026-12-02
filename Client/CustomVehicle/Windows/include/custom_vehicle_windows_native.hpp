@@ -26,6 +26,37 @@ std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     std::int32_t* output_model_id) noexcept;
 
 /*
+ * Read-only native model-info table vacancy check for the separate GTA model
+ * slot namespace (612-19999). The server's custom ID (30001-32767) must never
+ * be passed as a GTA table index, and this index is unrelated to a CTxdPool
+ * slot or TXD streaming resource ID.
+ *
+ * Returns 1 only when the pointer at CModelInfo::ms_modelInfoPtrs[slot] is
+ * null AND the same-index CStreamingInfo record matches CStreamingInfo::Init()
+ * (unlinked, zero flags/archive metadata, NOT_LOADED). Returns 0 when either
+ * condition is occupied/stale, -1 for an invalid slot, and -2 for an unsafe
+ * executable or unreadable table range. Must run on the verified Windows x86
+ * game thread.
+ */
+std::int32_t custom_vehicle_windows_native_is_model_info_slot_vacant(
+    std::int32_t native_model_slot) noexcept;
+
+/*
+ * Read-only preflight for GTA's CVehicleStructure pool initialized by
+ * CVehicleModelInfo::SetupCommonData (expected capacity 50).
+ *
+ * Returns 1 and writes capacity/free slot count when the pool header, storage,
+ * and slot-state array are valid; 0 when the native pool is not initialized or
+ * has an unexpected layout; -1 for null output pointers; -2 for an unsafe
+ * executable profile. Call immediately before a same-tick SetClump attempt:
+ * the result is a snapshot, not a reservation and does not prevent other game
+ * code from consuming a free structure slot.
+ */
+std::int32_t custom_vehicle_windows_native_get_vehicle_structure_pool_status(
+    std::int32_t* output_capacity,
+    std::int32_t* output_free_slots) noexcept;
+
+/*
  * Read-only preflight for one CTxdPool slot and its CStreamingInfo resource.
  * Must be called only from the verified Windows x86 GTA game-thread callback.
  *
