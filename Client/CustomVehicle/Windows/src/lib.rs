@@ -2686,7 +2686,19 @@ unsafe extern "system" fn native_game_tick_callback(
                             )
                         };
 
-                        match pool_service.vehicle_handle(vehicle_id) {
+                        let saved_handle = context
+                            .bound_vehicle_ids
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .iter()
+                            .find(|bound| bound.vehicle_id == vehicle_id)
+                            .map(|bound| bound.gta_vehicle_handle);
+                        let vehicle_handle = match saved_handle {
+                            Some(handle) => Ok(Some(handle)),
+                            None => pool_service.vehicle_handle(vehicle_id),
+                        };
+
+                        match vehicle_handle {
                             Ok(None) => {
                                 if release_binding() == 1 {
                                     removals.pop_front();
@@ -2741,7 +2753,7 @@ unsafe extern "system" fn native_game_tick_callback(
                 .bound_vehicle_ids
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            bound_ids.retain(|vehicle_id| !released_vehicle_ids.contains(vehicle_id));
+            bound_ids.retain(|bound| !released_vehicle_ids.contains(&bound.vehicle_id));
         }
 
         // Preserve per-vehicle remove-before-add ordering when the server reuses
