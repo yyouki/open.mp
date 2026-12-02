@@ -2,6 +2,10 @@
 
 #include <mod/amlmod.h>
 #include <aml-psdk/game_sa/plugin.h>
+#include "custom_vehicle_android_host_api.h"
+
+static_assert(CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION == 1u, "unexpected Android host ABI");
+static_assert(sizeof(custom_vehicle_android_host_api) >= sizeof(void*) * 8u, "host ABI structure is unexpectedly small");
 
 MYMOD(net.pylance.customvehicle.aml, Pylance Custom Vehicle AML, 0.1.0, yyouki)
 

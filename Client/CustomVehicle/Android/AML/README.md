@@ -17,6 +17,21 @@ useful for the portable JNI bridge, but are not AML game profiles documented
 by the current plugin SDK. A successful compile for an ABI is not evidence
 that an unrelated game build or multiplayer client is compatible.
 
+## Versioned multiplayer-host ABI contract
+
+`include/custom_vehicle_android_host_api.h` defines a C-compatible, versioned
+interface for an Android multiplayer client to expose to an AML plugin. It
+covers extension RPC observation, outgoing RPC enqueueing, worker-thread asset
+completion, a recurring game-thread callback, and explicit client/game identity
+with capability flags. The ABI uses fixed-width integers, opaque handles,
+caller-provided structure sizes, and borrowed-buffer lifetime rules. AML CI
+compiles this header as both C and C++ for the two supported ARM profiles.
+
+This is a contract only. The AML bootstrap does not resolve or call
+`custom_vehicle_android_get_host_api`, and the reviewed SAMP-Mobile source does
+not yet export it. Until the exact host client implements the export and its
+lifecycle guarantees, the plugin remains diagnostics-only.
+
 ## Current behavior: diagnostics only
 
 The plugin uses the AML load callbacks and checks, through AML's public
