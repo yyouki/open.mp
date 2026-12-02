@@ -557,39 +557,104 @@ release the retained source-model reference, and finally free the typed clone.
 A failed or partial cleanup must leave the model slot retired and unavailable
 for reuse.
 
-## Vehicle entity model swap is still blocked
+## Vehicle entity model swap: read-only dispatch preflight implemented
 
-The pinned code exposes these functions:
+A live vehicle cannot be changed safely by writing `m_nModelIndex` or by
+calling the base `CEntity::SetModelIndex` on an arbitrary vehicle. The GTA
+class hierarchy has a virtual destructor in `CPlaceable` at vtable slot 0;
+`CEntity` then declares `Add`, `Add(rect)`, `Remove`, and `SetIsStatic`
+before `SetModelIndex`. Therefore the virtual `SetModelIndex` entry is slot
+5 (byte offset `0x14`) for the pinned executable.
 
-| Operation | Entry point |
-| --- | ---: |
-| `CEntity::SetModelIndex` | `0x532AE0` |
-| `CVehicle::SetModelIndex` | `0x6D6A40` |
+The read-only native preflight now checks the live object's exact vtable,
+reads slot 5 (`SetModelIndex`) and slot 8 (`DeleteRwObject`), and compares
+both function pointers against an explicit whitelist from the GTA SA 1.0 US
+reverse-engineered source. All accepted vehicle subclasses inherit
+`CVehicle::DeleteRwObject` at `0x6D6410`; unknown or replaced entries are
+rejected. It also verifies that the handle still resolves to the queued base
+model, that the custom model-info clone belongs to this backend and has an
+attached clump plus `CVehicleStructure`, and that custom/base
+`vehicle_type` matches the live dispatch family.
 
-These addresses prove that a model-index setter exists, but they do not make
-calling the base function on an arbitrary vehicle safe. Vehicle subclasses
-such as automobiles and bikes may override model-index setup and perform
-additional node/vehicle initialization. A correct swap must use the live
-entity's verified virtual dispatch (or a verified type-specific call), not
-blindly call `CEntity::SetModelIndex` on every vehicle.
+| Concrete class | Vtable | Slot 5: `SetModelIndex` | Slot 8: `DeleteRwObject` |
+| --- | ---: | ---: | ---: |
+| `CAutomobile` | `0x871120` | `0x6A6590` | `0x6D6410` |
+| `CMonsterTruck` | `0x8717D8` | `0x6A6590` | `0x6D6410` |
+| `CQuadBike` | `0x871AE8` | `0x6A6590` | `0x6D6410` |
+| `CHeli` | `0x871680` | `0x6A6590` | `0x6D6410` |
+| `CPlane` | `0x871948` | `0x6A6590` | `0x6D6410` |
+| `CTrailer` | `0x871C28` | `0x6A6590` | `0x6D6410` |
+| `CBike` | `0x871360` | `0x6B8970` | `0x6D6410` |
+| `CBmx` | `0x871528` | `0x6B8970` | `0x6D6410` |
+| `CBoat` | `0x8721A0` | `0x6F1140` | `0x6D6410` |
+| `CTrain` | `0x872370` | `0x6F5530` | `0x6D6410` |
 
-Before changing a spawned vehicle, the native consumer must:
+The preflight deliberately excludes unknown vtables and the generic `CVehicle`
+base. The six automobile-family entries are `CAutomobile` plus
+`CMonsterTruck`, `CQuadBike`, `CHeli`, `CPlane`, and `CTrailer`; the
+pinned class declarations confirm those five subclasses inherit
+`CAutomobile`, so their virtual slot resolves to `CAutomobile::SetModelIndex`.
+`CBmx` inherits `CBike` and therefore shares `CBike::SetModelIndex`.
+Each concrete vtable remains explicitly listed so a new/unrecognized subclass
+cannot be accepted merely because its model type looks compatible. Boats and
+trains use their own verified setter path.
 
-- resolve the current SA-MP vehicle ID to the current GTA entity;
-- verify the entity still exists and still represents the queued base model;
-- prove the handle/pool mapping has not been reused since the RPC was queued;
-- verify the custom model is fully active, including its attached clump;
-- perform the model change using the correct vehicle subclass dispatch;
-- bind the SA-MP pool ID to the custom model using the generation-tagged lease;
-- release the lease only after the native entity has completed teardown.
+The `vehicle_type` family gate accepts only automobile family types 0, 1, 2,
+3, 4, 7, 8, and 11; bike/BMX types 9/10; boat type 5; and train type 6. The
+custom clone's type must also exactly equal the selected stock base model's
+type. Compile-time assertions pin all ten vtable profiles and all twelve
+supported model-type/family mappings.
 
-The SDK service maps a SA-MP pool ID to a GTA handle and confirms
-existence. The Windows x86 native accessor can use the verified
-`CPools::GetVehicle(handle)` function to resolve the live pointer inside the
-game-thread callback. Reading the current model index and invoking the correct
-vehicle-subclass virtual setter remain part of the native accessor implementation;
-the handle itself must never be treated as a pointer.
+`custom_vehicle_windows_native_preflight_vehicle_model_swap` is diagnostic
+only. It returns copied integers (entity vtable, setter address, deleter
+address, vehicle type,
+dispatch family) and never returns a GTA pointer, calls the setter, deletes an
+RW object, or changes a vehicle. The Rust game-thread probe exposes the latest
+preflight status and fields through the `CustomVehicleWindows_PendingVehicle*`
+diagnostic exports. A successful read-only preflight is **not** proof that a
+swap has been performed.
 
+A real swap remains blocked until its mutation and rollback lifecycle is
+implemented. The source confirms:
+
+- `CEntity::SetModelIndex` calls `SetModelIndexNoCreate` and then
+  `CreateRwObject`; it does not remove the current RW object first.
+- `CVehicle::DeleteRwObject` (`0x6D6410`) removes the remap TXD and upgrades,
+  then delegates to `CEntity::DeleteRwObject`. All currently accepted
+  concrete subclasses inherit this vehicle teardown entry at vtable slot 8.
+- `CVehicle::SetModelIndex` performs vehicle setup (plate texture, extras,
+  passenger capacity, RC flags, and weapon state).
+- `CAutomobile::SetModelIndex`, `CBike::SetModelIndex`, `CBoat::SetModelIndex`,
+  and `CTrain::SetModelIndex` add class-specific frame-node initialization.
+- `CVehicle::DeleteRwObject` clears remap TXD/upgrades before delegating to
+  `CEntity::DeleteRwObject`, which tears down the RW object, model reference,
+  streaming link, and effects.
+
+So the mutation stage must use the verified virtual DeleteRwObject/setter path,
+save and restore tuning/paintjob/colours/damage/vehicle-specific state, and
+prove rollback leaves the original base vehicle usable. It must also bind the
+SA-MP vehicle-pool ID to the active custom model through the existing
+generation-tagged `VehicleModelBinding` lease before the custom model can
+retire, and release only that exact token after vehicle teardown is confirmed.
+The shared-core binding APIs exist; the Windows adapter does not yet call them.
+
+Pinned sources for the vtable and method addresses:
+[GTA-reversed CPlaceable](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Placeable.h),
+[CEntity](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Entity.h),
+[CVehicle](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Vehicle.cpp),
+[CAutomobile](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Automobile.cpp),
+[CMonsterTruck](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/MonsterTruck.cpp),
+[CQuadBike](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/QuadBike.cpp),
+[CHeli](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Heli.cpp),
+[CPlane](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Plane.cpp),
+[CTrailer](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Trailer.cpp),
+[CBike](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Bike.cpp),
+[CBmx](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Bmx.cpp),
+[CBoat](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Boat.cpp),
+and
+[CTrain](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Vehicle/Train.cpp).
+The class definitions in the corresponding `.h` files confirm the inheritance
+used above. These addresses are for GTA SA 1.0 US x86 only.
 ## Implementation sequence
 
 Keep this backend inside `Client/CustomVehicle/Windows`; do not restructure the

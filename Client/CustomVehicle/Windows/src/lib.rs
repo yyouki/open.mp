@@ -290,6 +290,17 @@ unsafe extern "C" {
         gta_vehicle_handle: i32,
         output_model_id: *mut i32,
     ) -> i32;
+    fn custom_vehicle_windows_native_preflight_vehicle_model_swap(
+        gta_vehicle_handle: i32,
+        expected_base_model_id: i32,
+        custom_model_id: i32,
+        native_model_slot: i32,
+        output_entity_vtable: *mut u32,
+        output_set_model_index_address: *mut u32,
+        output_delete_rw_object_address: *mut u32,
+        output_vehicle_type: *mut i32,
+        output_dispatch_family: *mut u8,
+    ) -> i32;
     fn custom_vehicle_windows_native_is_txd_slot_vacant(txd_pool_slot: i32) -> i32;
     fn custom_vehicle_windows_native_is_model_info_slot_vacant(native_model_slot: i32) -> i32;
     fn custom_vehicle_windows_native_create_vehicle_model_info(
@@ -992,6 +1003,12 @@ struct BridgeContext {
     pending_vehicle_id_on_game_thread: AtomicU32,
     pending_vehicle_gta_handle_on_game_thread: AtomicI32,
     pending_vehicle_native_model_id_on_game_thread: AtomicI32,
+    pending_vehicle_swap_preflight_status_on_game_thread: AtomicI32,
+    pending_vehicle_entity_vtable_on_game_thread: AtomicU32,
+    pending_vehicle_set_model_index_address_on_game_thread: AtomicU32,
+    pending_vehicle_delete_rw_object_address_on_game_thread: AtomicU32,
+    pending_vehicle_vehicle_type_on_game_thread: AtomicI32,
+    pending_vehicle_dispatch_family_on_game_thread: AtomicU32,
     txd_pool_slot_probe_request: AtomicI32,
     txd_pool_slot_probe_result: AtomicI32,
     stopping: AtomicBool,
@@ -2381,6 +2398,18 @@ impl BridgeContext {
             .store(-1, Ordering::Release);
         self.pending_vehicle_native_model_id_on_game_thread
             .store(-1, Ordering::Release);
+        self.pending_vehicle_swap_preflight_status_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_entity_vtable_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_set_model_index_address_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_delete_rw_object_address_on_game_thread
+            .store(0, Ordering::Release);
+        self.pending_vehicle_vehicle_type_on_game_thread
+            .store(-1, Ordering::Release);
+        self.pending_vehicle_dispatch_family_on_game_thread
+            .store(0, Ordering::Release);
     }
 
     fn clear_pending_vehicles(&self) {
@@ -2625,6 +2654,40 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
+        let mut native_model_slot = -1;
+        let backend = context.vehicle_model_backend.load(Ordering::Acquire);
+        let model_slot_found = !backend.is_null()
+            && unsafe {
+                custom_vehicle_native_vehicle_model_backend_find(
+                    backend,
+                    request.custom_model_id,
+                    &mut native_model_slot,
+                )
+            } == 1;
+
+        let mut entity_vtable = 0u32;
+        let mut set_model_index_address = 0u32;
+        let mut delete_rw_object_address = 0u32;
+        let mut vehicle_type = -1i32;
+        let mut dispatch_family = 0u8;
+        let preflight_status = if model_slot_found {
+            unsafe {
+                custom_vehicle_windows_native_preflight_vehicle_model_swap(
+                    handle,
+                    request.base_model_id,
+                    request.custom_model_id,
+                    native_model_slot,
+                    &mut entity_vtable,
+                    &mut set_model_index_address,
+                    &mut delete_rw_object_address,
+                    &mut vehicle_type,
+                    &mut dispatch_family,
+                )
+            }
+        } else {
+            0 // Model clone/clump is not active yet; the queued stream-in can retry next tick.
+        };
+
         context
             .pending_vehicle_id_on_game_thread
             .store(u32::from(request.vehicle_id), Ordering::Relaxed);
@@ -2634,6 +2697,24 @@ unsafe extern "system" fn native_game_tick_callback(
         context
             .pending_vehicle_native_model_id_on_game_thread
             .store(native_model_id, Ordering::Relaxed);
+        context
+            .pending_vehicle_swap_preflight_status_on_game_thread
+            .store(preflight_status, Ordering::Relaxed);
+        context
+            .pending_vehicle_entity_vtable_on_game_thread
+            .store(entity_vtable, Ordering::Relaxed);
+        context
+            .pending_vehicle_set_model_index_address_on_game_thread
+            .store(set_model_index_address, Ordering::Relaxed);
+        context
+            .pending_vehicle_delete_rw_object_address_on_game_thread
+            .store(delete_rw_object_address, Ordering::Relaxed);
+        context
+            .pending_vehicle_vehicle_type_on_game_thread
+            .store(vehicle_type, Ordering::Relaxed);
+        context
+            .pending_vehicle_dispatch_family_on_game_thread
+            .store(u32::from(dispatch_family), Ordering::Relaxed);
 
         // Publish the validity flag last. Readers that acquire it see one
         // coherent read-only probe snapshot from this game-thread callback.
@@ -2804,6 +2885,12 @@ fn initialize() {
         pending_vehicle_id_on_game_thread: AtomicU32::new(0),
         pending_vehicle_gta_handle_on_game_thread: AtomicI32::new(-1),
         pending_vehicle_native_model_id_on_game_thread: AtomicI32::new(-1),
+        pending_vehicle_swap_preflight_status_on_game_thread: AtomicI32::new(0),
+        pending_vehicle_entity_vtable_on_game_thread: AtomicU32::new(0),
+        pending_vehicle_set_model_index_address_on_game_thread: AtomicU32::new(0),
+        pending_vehicle_delete_rw_object_address_on_game_thread: AtomicU32::new(0),
+        pending_vehicle_vehicle_type_on_game_thread: AtomicI32::new(-1),
+        pending_vehicle_dispatch_family_on_game_thread: AtomicU32::new(0),
         txd_pool_slot_probe_request: AtomicI32::new(-1),
         txd_pool_slot_probe_result: AtomicI32::new(-1),
         stopping: AtomicBool::new(false),
@@ -4239,6 +4326,80 @@ pub extern "system" fn CustomVehicleWindows_PendingVehicleModelIdOnGameThread() 
         .as_ref()
         .map(|context| context.pending_vehicle_native_model_id_on_game_thread.load(Ordering::Acquire))
         .unwrap_or(-1)
+}
+
+/// Returns the read-only live-vehicle model-swap preflight status.
+/// 1 means dispatch/type/clone ownership checks passed; 0 means pending or
+/// incompatible; negative values report invalid input, unsafe memory, or
+/// native ownership mismatch. This function never changes the vehicle model.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleSwapPreflightStatusOnGameThread() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| {
+            context
+                .pending_vehicle_swap_preflight_status_on_game_thread
+                .load(Ordering::Acquire)
+        })
+        .unwrap_or(0)
+}
+
+/// Returns the exact GTA SA 1.0 US vehicle vtable address from the latest preflight.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleEntityVTableOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_entity_vtable_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the verified SetModelIndex function address; this is diagnostic only.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleSetModelIndexAddressOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_set_model_index_address_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the verified DeleteRwObject function address; this is diagnostic only.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleDeleteRwObjectAddressOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_delete_rw_object_address_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+/// Returns the matching CVehicleModelInfo vehicle type from the preflight, or -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleTypeOnGameThread() -> i32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_vehicle_type_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(-1)
+}
+
+/// Returns the verified dispatch family (0 unknown, 1 automobile, 2 bike,
+/// 3 boat, 4 train) from the latest read-only preflight.
+#[unsafe(no_mangle)]
+pub extern "system" fn CustomVehicleWindows_PendingVehicleDispatchFamilyOnGameThread() -> u32 {
+    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state
+        .context
+        .as_ref()
+        .map(|context| context.pending_vehicle_dispatch_family_on_game_thread.load(Ordering::Acquire))
+        .unwrap_or(0)
 }
 
 /// Queues a read-only CTxdPool/CStreamingInfo vacancy probe for the next game tick.

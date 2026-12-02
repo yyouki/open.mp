@@ -75,17 +75,25 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
 - Peeks (copies, never pops) the oldest pending RPC 164 record, maps its SA-MP
   vehicle ID through `SampPoolService::vehicle_handle`, and verifies the returned
   GTA handle with `GtaSaService::entity_exists` in the callback-scoped context.
-  After that check, a separately compiled Windows x86 helper calls the pinned
-  GTA `CPools::GetVehicle(handle)` entry (`0x54FFF0`) to read the current
-  `CEntity::m_nModelIndex` at offset `0x22`; it also verifies the entity type
-  field at offset `0x36`. The helper never returns or stores a GTA pointer.
-  `PendingVehicleBaseExistsOnGameThread` is true only when the live model ID
-  still equals the queued compatible base model ID. This is a read-only probe;
-  it does not perform a custom-model swap.
+  After that check, the Windows x86 helper calls the pinned GTA
+  `CPools::GetVehicle(handle)` entry (`0x54FFF0`) to read the current
+  `CEntity::m_nModelIndex` at offset `0x22` and entity type at offset `0x36`.
+  It then runs a read-only model-swap preflight: the live vtable must be one of
+  the exact supported GTA SA 1.0 US vehicle classes, vtable slot 5 must contain
+  the expected class-specific `SetModelIndex` function, and slot 8 must
+  contain the verified `CVehicle::DeleteRwObject` function. The native custom
+  model-info clone must own an attached clump/vehicle structure, and its
+  `vehicle_type` must match the base model and the entity dispatch family.
+  The helper returns only copied integers; it never returns or stores a GTA
+  pointer. `PendingVehicleBaseExistsOnGameThread` is true only when the live
+  model ID still equals the queued compatible base model ID.
 - Exposes `CustomVehicleWindows_PendingVehicleBaseExistsOnGameThread`,
   `CustomVehicleWindows_PendingVehicleIdOnGameThread`,
-  `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`, and
-  `CustomVehicleWindows_PendingVehicleModelIdOnGameThread` for diagnostics.
+  `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`,
+  `CustomVehicleWindows_PendingVehicleModelIdOnGameThread`, and the read-only
+  dispatch preflight status/vtable/setter/deleter/type/family getters. A
+  successful preflight is not a vehicle swap: this code does not call either
+  method yet.
 - Unregisters the game-thread callback with `unregister_and_wait` before releasing
   its callback context, queue, or workers. A failed drain keeps those dependencies
   alive for a later shutdown retry.
@@ -120,9 +128,12 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   for stock or invalid packets.
 - Exposes `CustomVehicleWindows_IsModelReady` to recheck that the registered
   model's DFF and TXD are locally verified and server-acknowledged before native
-  loading. The current network integration creates a valid base vehicle and
-  queues its custom record; it does not yet register a GTA model-info object,
-  attach a RenderWare clump, or swap the spawned vehicle to the custom model.
+  loading. The game-thread lifecycle now allocates the native model-info clone,
+  loads its TXD, parses/attaches its DFF clump, and retires those resources on
+  disconnect. The pending stream-in probe also verifies the live vehicle's
+  class-specific dispatch and model type. It still does not invoke
+  `SetModelIndex`, bind the vehicle ID to a model lease, or replace the spawned
+  base vehicle.
 - Starts RPC 221 after the server's InitGame RPC (139). R1/R3-1/R5-1/DL R1
   additionally wait for verified game state 14 and can detect an already-active
   connection when loaded late. R2/R4-2 rely on packet/RPC lifecycle events because
@@ -593,9 +604,34 @@ is insufficient:
   streaming-entity link, and destroys entity effects.
 
 Accordingly, a future swap must identify the actual GTA vehicle subclass and
-use its verified class-specific path. A raw write to `m_nModelIndex`, or a
-generic `CEntity::SetModelIndex` call, does not establish a correctly
-initialized automobile/bike/boat. Removing the old RW object also removes
+use its verified class-specific path. The new read-only preflight is pinned to
+the following GTA SA 1.0 US vtable profiles; all use virtual slot 5 for
+`SetModelIndex`:
+
+| Vehicle class/profile | Vtable | `SetModelIndex` |
+| --- | ---: | ---: |
+| `CAutomobile` | `0x871120` | `0x6A6590` |
+| `CMonsterTruck` | `0x8717D8` | `0x6A6590` |
+| `CQuadBike` | `0x871AE8` | `0x6A6590` |
+| `CHeli` | `0x871680` | `0x6A6590` |
+| `CPlane` | `0x871948` | `0x6A6590` |
+| `CTrailer` | `0x871C28` | `0x6A6590` |
+| `CBike` / `CBmx` | `0x871360` / `0x871528` | `0x6B8970` |
+| `CBoat` | `0x8721A0` | `0x6F1140` |
+| `CTrain` | `0x872370` | `0x6F5530` |
+
+The preflight rejects unknown vtables, a changed base model ID, a wrong
+SetModelIndex slot pointer, an inactive/unattached custom clone, or a
+`vehicle_type` that does not match both the base model and the dispatch family.
+It only reports copied profile data; it never calls the setter or changes
+native state. The generic `CVehicle`/base `CEntity` path is not accepted as a
+substitute for a concrete supported subclass.
+
+A real swap still needs a separately audited teardown/rebuild sequence.
+`CEntity::SetModelIndex` creates a new RW object; it does not first remove the
+current one. The final implementation must therefore coordinate the vehicle's
+virtual `DeleteRwObject`, the class-specific setter, model-info references,
+streaming links, effects, and rollback. Removing the old RW object also removes
 vehicle upgrades, so the adapter must preserve and reapply tuning, paintjob,
 colours, damage, and any vehicle-specific state after a successful replacement.
 A failed swap must leave the original base vehicle usable or restore it fully.

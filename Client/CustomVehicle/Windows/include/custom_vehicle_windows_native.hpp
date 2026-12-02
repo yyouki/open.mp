@@ -26,6 +26,38 @@ std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     std::int32_t* output_model_id) noexcept;
 
 /*
+ * Read-only preflight for a future custom model swap on one live vehicle.
+ *
+ * The function requires the vehicle still to use expected_base_model_id,
+ * validates the exact GTA SA 1.0 US dynamic vehicle vtable and its slot-5
+ * SetModelIndex and slot-8 DeleteRwObject function pointers, verifies that the
+ * backend-owned custom model-info clone has an attached clump/VehicleStructure,
+ * and checks that its vehicle type matches the base model and live dispatch
+ * family.
+ *
+ * This does not call either method, delete the current RenderWare object, or
+ * create a vehicle binding. It returns only copied profile/type data, never a
+ * native pointer. Call only on the verified GTA SA 1.0 US Windows x86 game
+ * thread after the SDK confirms that gta_vehicle_handle still exists.
+ *
+ * Returns 1 when all preflight checks pass; 0 for a stale handle, changed base
+ * model, inactive custom model, unsupported vehicle class, or incompatible
+ * vehicle type; -1 for invalid arguments/IDs/output storage; -2 for an unsafe
+ * executable or unreadable native range; -3 for a backend ownership/layout
+ * mismatch. output_dispatch_family uses VehicleEntityDispatchFamily values.
+ */
+std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_swap(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t expected_base_model_id,
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot,
+    std::uint32_t* output_entity_vtable,
+    std::uint32_t* output_set_model_index_address,
+    std::uint32_t* output_delete_rw_object_address,
+    std::int32_t* output_vehicle_type,
+    std::uint8_t* output_dispatch_family) noexcept;
+
+/*
  * Read-only native model-info table vacancy check for the separate GTA model
  * slot namespace (612-19999). The server's custom ID (30001-32767) must never
  * be passed as a GTA table index, and this index is unrelated to a CTxdPool

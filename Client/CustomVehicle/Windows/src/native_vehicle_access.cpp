@@ -42,6 +42,10 @@ inline constexpr std::uintptr_t RpClumpStreamReadAddress = 0x0074B420u;
 inline constexpr std::uintptr_t RpClumpDestroyAddress = 0x0074A310u;
 inline constexpr std::uintptr_t VehicleModelInfoSetClumpAddress = 0x004C95C0u;
 inline constexpr std::uintptr_t VehicleModelInfoDeleteRwObjectAddress = 0x004C9890u;
+inline constexpr std::uintptr_t AutomobileSetModelIndexAddress = 0x006A6590u;
+inline constexpr std::uintptr_t BikeSetModelIndexAddress = 0x006B8970u;
+inline constexpr std::uintptr_t BoatSetModelIndexAddress = 0x006F1140u;
+inline constexpr std::uintptr_t TrainSetModelIndexAddress = 0x006F5530u;
 inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -492,7 +496,20 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, VehicleModelInfoSetClumpAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress);
+            *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, AutomobileSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BikeSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, BoatSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, TrainSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers,
+            first_section,
+            section_count,
+            custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1841,6 +1858,261 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     *output_model_id = static_cast<std::int32_t>(snapshot.model_index);
     return 1;
 }
+
+extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_swap(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t expected_base_model_id,
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot,
+    std::uint32_t* output_entity_vtable,
+    std::uint32_t* output_set_model_index_address,
+    std::uint32_t* output_delete_rw_object_address,
+    std::int32_t* output_vehicle_type,
+    std::uint8_t* output_dispatch_family) noexcept
+{
+    if (output_entity_vtable == nullptr
+        || output_set_model_index_address == nullptr
+        || output_delete_rw_object_address == nullptr
+        || output_vehicle_type == nullptr
+        || output_dispatch_family == nullptr
+        || !isCommittedWritableRange(output_entity_vtable, sizeof(*output_entity_vtable))
+        || !isCommittedWritableRange(
+            output_set_model_index_address, sizeof(*output_set_model_index_address))
+        || !isCommittedWritableRange(
+            output_delete_rw_object_address, sizeof(*output_delete_rw_object_address))
+        || !isCommittedWritableRange(output_vehicle_type, sizeof(*output_vehicle_type))
+        || !isCommittedWritableRange(output_dispatch_family, sizeof(*output_dispatch_family))
+        || gta_vehicle_handle <= 0
+        || expected_base_model_id < 400
+        || expected_base_model_id > 611
+        || custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return -1;
+    }
+
+    const std::array<const void*, 5> output_addresses{
+        output_entity_vtable,
+        output_set_model_index_address,
+        output_delete_rw_object_address,
+        output_vehicle_type,
+        output_dispatch_family
+    };
+    const std::array<std::size_t, 5> output_sizes{
+        sizeof(*output_entity_vtable),
+        sizeof(*output_set_model_index_address),
+        sizeof(*output_delete_rw_object_address),
+        sizeof(*output_vehicle_type),
+        sizeof(*output_dispatch_family)
+    };
+    for (std::size_t left = 0; left < output_addresses.size(); ++left)
+    {
+        const auto left_start =
+            reinterpret_cast<std::uintptr_t>(output_addresses[left]);
+        const auto left_end = left_start + output_sizes[left];
+        for (std::size_t right = left + 1u; right < output_addresses.size(); ++right)
+        {
+            const auto right_start =
+                reinterpret_cast<std::uintptr_t>(output_addresses[right]);
+            const auto right_end = right_start + output_sizes[right];
+            if (left_start < right_end && right_start < left_end)
+            {
+                return -1;
+            }
+        }
+    }
+
+    *output_entity_vtable = 0u;
+    *output_set_model_index_address = 0u;
+    *output_delete_rw_object_address = 0u;
+    *output_vehicle_type = -1;
+    *output_dispatch_family = static_cast<std::uint8_t>(
+        custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Unknown);
+
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    constexpr std::uintptr_t VehiclePoolPointerAddress = 0x00B74494u;
+    const auto* vehicle_pool_pointer = reinterpret_cast<const void*>(VehiclePoolPointerAddress);
+    if (!isCommittedReadableRange(vehicle_pool_pointer, sizeof(void*)))
+    {
+        return -2;
+    }
+
+    VehiclePoolLayout vehicle_pool {};
+    void* vehicle_pool_address = nullptr;
+    std::memcpy(&vehicle_pool_address, vehicle_pool_pointer, sizeof(vehicle_pool_address));
+    if (!isCommittedReadableRange(vehicle_pool_address, sizeof(vehicle_pool)))
+    {
+        return -2;
+    }
+    std::memcpy(&vehicle_pool, vehicle_pool_address, sizeof(vehicle_pool));
+    if (vehicle_pool.capacity < MinimumVehiclePoolCapacity
+        || vehicle_pool.capacity > MaximumVehiclePoolCapacity
+        || !isCommittedReadableRange(vehicle_pool.storage, 1u)
+        || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
+    {
+        return -2;
+    }
+
+    using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
+    const auto get_vehicle = reinterpret_cast<GetVehicleFunction>(CpoolsGetVehicleAddress);
+    void* const vehicle = get_vehicle(gta_vehicle_handle);
+    if (!isCommittedReadableRange(vehicle, sizeof(EntityProbeLayout)))
+    {
+        return 0;
+    }
+
+    EntityProbeLayout entity_snapshot {};
+    std::memcpy(&entity_snapshot, vehicle, sizeof(entity_snapshot));
+    if ((entity_snapshot.entity_info & EntityTypeMask) != EntityTypeVehicle
+        || static_cast<std::int32_t>(entity_snapshot.model_index) != expected_base_model_id)
+    {
+        return 0;
+    }
+
+    std::uint32_t entity_vtable = 0u;
+    std::memcpy(&entity_vtable, vehicle, sizeof(entity_vtable));
+    const auto dispatch_profile =
+        custom_vehicle::gta_sa::vehicleEntityDispatchProfile(entity_vtable);
+    if (dispatch_profile.family == custom_vehicle::gta_sa::VehicleEntityDispatchFamily::Unknown
+        || dispatch_profile.set_model_index_address == 0u)
+    {
+        return 0;
+    }
+
+    constexpr std::size_t set_model_index_slot_offset =
+        custom_vehicle::gta_sa::VehicleEntitySetModelIndexVtableSlot * sizeof(std::uint32_t);
+    if (entity_vtable == 0u
+        || set_model_index_slot_offset
+            > std::numeric_limits<std::uintptr_t>::max() - entity_vtable
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(entity_vtable)),
+            set_model_index_slot_offset + sizeof(std::uint32_t)))
+    {
+        return -2;
+    }
+
+    std::uint32_t live_set_model_index_address = 0u;
+    const auto live_set_model_index_entry = reinterpret_cast<const void*>(
+        static_cast<std::uintptr_t>(entity_vtable) + set_model_index_slot_offset);
+    std::memcpy(
+        &live_set_model_index_address,
+        live_set_model_index_entry,
+        sizeof(live_set_model_index_address));
+    if (live_set_model_index_address != dispatch_profile.set_model_index_address)
+    {
+        return -3;
+    }
+
+    constexpr std::size_t delete_rw_object_slot_offset =
+        custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectVtableSlot * sizeof(std::uint32_t);
+    if (delete_rw_object_slot_offset
+        > std::numeric_limits<std::uintptr_t>::max() - entity_vtable
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(static_cast<std::uintptr_t>(entity_vtable)),
+            delete_rw_object_slot_offset + sizeof(std::uint32_t)))
+    {
+        return -2;
+    }
+
+    std::uint32_t live_delete_rw_object_address = 0u;
+    const auto live_delete_rw_object_entry = reinterpret_cast<const void*>(
+        static_cast<std::uintptr_t>(entity_vtable) + delete_rw_object_slot_offset);
+    std::memcpy(
+        &live_delete_rw_object_address,
+        live_delete_rw_object_entry,
+        sizeof(live_delete_rw_object_address));
+    if (live_delete_rw_object_address != dispatch_profile.delete_rw_object_address
+        || live_delete_rw_object_address
+            != custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectAddress)
+    {
+        return -3;
+    }
+
+    void* base_model_info_address = nullptr;
+    if (!readModelInfoPointer(expected_base_model_id, base_model_info_address, false)
+        || base_model_info_address == nullptr
+        || !isCommittedReadableRange(
+            base_model_info_address,
+            sizeof(custom_vehicle::gta_sa::VehicleModelInfoLayout)))
+    {
+        return -2;
+    }
+
+    void* custom_model_info_address = nullptr;
+    if (!readModelInfoPointer(native_model_slot, custom_model_info_address, false))
+    {
+        return -2;
+    }
+    if (custom_model_info_address == nullptr
+        || !isCommittedReadableRange(
+            custom_model_info_address,
+            sizeof(custom_vehicle::gta_sa::VehicleModelInfoLayout)))
+    {
+        return 0;
+    }
+
+    const auto& ownership =
+        AllocatedVehicleModelInfoByThisBackend[customVehicleModelOwnershipIndex(custom_model_id)];
+    if (!ownership.owned
+        || ownership.custom_model_id != custom_model_id
+        || ownership.native_model_slot != native_model_slot
+        || ownership.base_model_id != expected_base_model_id
+        || !ownership.source_reference_held
+        || ownership.source_model_info != base_model_info_address
+        || !ownership.clump_attached
+        || ownership.clone == nullptr
+        || ownership.clone != custom_model_info_address)
+    {
+        return -3;
+    }
+
+    custom_vehicle::gta_sa::VehicleModelInfoLayout base_model_info {};
+    custom_vehicle::gta_sa::VehicleModelInfoLayout custom_model_info {};
+    std::memcpy(&base_model_info, base_model_info_address, sizeof(base_model_info));
+    std::memcpy(&custom_model_info, custom_model_info_address, sizeof(custom_model_info));
+
+    const std::int32_t vehicle_type = base_model_info.vehicle_type;
+    if (base_model_info.clump_model_info.base.vtable
+            != custom_vehicle::gta_sa::VehicleModelInfoVTableAddress
+        || custom_model_info.clump_model_info.base.vtable
+            != custom_vehicle::gta_sa::VehicleModelInfoVTableAddress
+        || custom_model_info.vehicle_type != vehicle_type
+        || vehicle_type < 0
+        || vehicle_type > 11
+        || !custom_vehicle::gta_sa::isVehicleTypeCompatibleWithDispatchFamily(
+            vehicle_type,
+            dispatch_profile.family))
+    {
+        return 0;
+    }
+
+    const auto custom_clump_address =
+        static_cast<std::uintptr_t>(custom_model_info.clump_model_info.base.renderware_object);
+    if (custom_clump_address == 0u
+        || custom_model_info.vehicle_structure == nullptr
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(custom_clump_address), sizeof(std::uint32_t))
+        || !isCommittedReadableRange(
+            custom_model_info.vehicle_structure,
+            sizeof(custom_vehicle::gta_sa::VehicleStructureLayout)))
+    {
+        return 0;
+    }
+
+    *output_entity_vtable = entity_vtable;
+    *output_set_model_index_address = live_set_model_index_address;
+    *output_delete_rw_object_address = live_delete_rw_object_address;
+    *output_vehicle_type = vehicle_type;
+    *output_dispatch_family = static_cast<std::uint8_t>(dispatch_profile.family);
+    return 1;
+}
+
 
 
 extern "C" std::int32_t custom_vehicle_windows_native_allocate_txd_slot(
