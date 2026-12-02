@@ -1843,6 +1843,17 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
         return -2;
     }
 
+    if (gta_vehicle_handle >= static_cast<std::int32_t>(vehicle_pool.capacity))
+    {
+        return 0;
+    }
+    const auto* vehicle_slot_states =
+        static_cast<const std::uint8_t*>(vehicle_pool.slot_states);
+    if ((vehicle_slot_states[gta_vehicle_handle] & PoolSlotEmptyMask) != 0u)
+    {
+        return 0;
+    }
+
     using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
     const auto get_vehicle = reinterpret_cast<GetVehicleFunction>(CpoolsGetVehicleAddress);
     void* vehicle = get_vehicle(gta_vehicle_handle);
@@ -1924,6 +1935,17 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
         || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
     {
         return -2;
+    }
+
+    if (gta_vehicle_handle >= static_cast<std::int32_t>(vehicle_pool.capacity))
+    {
+        return 0;
+    }
+    const auto* vehicle_slot_states =
+        static_cast<const std::uint8_t*>(vehicle_pool.slot_states);
+    if ((vehicle_slot_states[gta_vehicle_handle] & PoolSlotEmptyMask) != 0u)
+    {
+        return 0;
     }
 
     using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
