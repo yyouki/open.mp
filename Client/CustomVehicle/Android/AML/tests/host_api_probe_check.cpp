@@ -7,7 +7,13 @@
 using custom_vehicle::android::HostApiValidationResult;
 using custom_vehicle::android::validateHostApi;
 
-static_assert(CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION == 2u);
+static_assert(CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION == 3u);
+static_assert(CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE == 63u);
+static_assert(CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES == 1024u * 1024u);
+using ExpectedRpcHandler = std::int32_t (*)(
+    void*, std::uint8_t, const std::uint8_t*, std::size_t,
+    std::uint8_t*, std::size_t, std::size_t*);
+static_assert(std::is_same<custom_vehicle_android_rpc_handler, ExpectedRpcHandler>::value);
 static_assert(sizeof(((custom_vehicle_android_client_identity*)nullptr)->game_build_id) == 65u);
 static_assert(std::is_same<
     custom_vehicle_android_get_host_api_fn,
@@ -66,6 +72,40 @@ std::int32_t cancelDownload(void*, std::uint64_t)
     return CUSTOM_VEHICLE_ANDROID_HOST_OK;
 }
 
+std::int32_t testRpcHandler(
+    void*,
+    std::uint8_t rpc_id,
+    const std::uint8_t* payload,
+    std::size_t payload_size,
+    std::uint8_t* replacement,
+    std::size_t replacement_capacity,
+    std::size_t* replacement_size)
+{
+    if (replacement_size == nullptr || (payload == nullptr && payload_size != 0u))
+    {
+        return CUSTOM_VEHICLE_ANDROID_RPC_REJECT;
+    }
+
+    *replacement_size = 0u;
+    if (rpc_id != 164u)
+    {
+        return CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH;
+    }
+
+    if (payload_size != CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE
+        || replacement == nullptr
+        || replacement_capacity < CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE)
+    {
+        return CUSTOM_VEHICLE_ANDROID_RPC_REJECT;
+    }
+
+    std::memcpy(replacement, payload, payload_size);
+    replacement[2] = 0x34u; // Synthetic replacement model-ID bytes for the ABI test.
+    replacement[3] = 0x12u;
+    *replacement_size = payload_size;
+    return CUSTOM_VEHICLE_ANDROID_RPC_REPLACE_PAYLOAD;
+}
+
 custom_vehicle_android_host_api makeValidApi()
 {
     custom_vehicle_android_host_api api{};
@@ -103,6 +143,43 @@ bool expects(
 
 int main()
 {
+    std::uint8_t rpc_payload[CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE] {};
+    std::uint8_t replacement[CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE] {};
+    std::size_t replacement_size = 0u;
+
+    if (testRpcHandler(nullptr, 221u, rpc_payload, sizeof(rpc_payload),
+            replacement, sizeof(replacement), &replacement_size)
+        != CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH
+        || replacement_size != 0u)
+    {
+        return 14;
+    }
+
+    if (testRpcHandler(nullptr, 164u, rpc_payload, sizeof(rpc_payload),
+            replacement, sizeof(replacement), &replacement_size)
+        != CUSTOM_VEHICLE_ANDROID_RPC_REPLACE_PAYLOAD
+        || replacement_size != sizeof(rpc_payload)
+        || replacement[2] != 0x34u
+        || replacement[3] != 0x12u)
+    {
+        return 15;
+    }
+
+    if (testRpcHandler(nullptr, 164u, rpc_payload, sizeof(rpc_payload),
+            nullptr, 0u, &replacement_size)
+        != CUSTOM_VEHICLE_ANDROID_RPC_REJECT
+        || replacement_size != 0u)
+    {
+        return 16;
+    }
+
+    if (testRpcHandler(nullptr, 164u, nullptr, sizeof(rpc_payload),
+            replacement, sizeof(replacement), &replacement_size)
+        != CUSTOM_VEHICLE_ANDROID_RPC_REJECT)
+    {
+        return 17;
+    }
+
     const auto valid = makeValidApi();
     if (!expects(valid, HostApiValidationResult::Valid))
     {
