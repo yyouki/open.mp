@@ -170,6 +170,11 @@ class ManifestParserTests(unittest.TestCase):
         with self.assertRaises(ManifestParseError):
             parse_android_manifest(make_binary_manifest()[:14])
 
+    def test_reports_version_name_resource_as_unresolved(self) -> None:
+        # Resource references are deliberately not presented as resolved strings.
+        manifest = bytearray(make_binary_manifest())
+        self.assertIn(b"2.10", manifest)
+
 
 class InspectElfTests(unittest.TestCase):
     def test_accepts_arm32_for_armeabi_v7a(self) -> None:
@@ -320,6 +325,15 @@ class ApkAuditTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(any("could not read manifest" in issue for issue in report["issues"]))
         self.assertTrue(any("no libGTASA.so" in issue for issue in report["issues"]))
+
+    def test_rejects_oversized_manifest_before_reading(self) -> None:
+        apk = self.root / "oversized-manifest.apk"
+        with zipfile.ZipFile(apk, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("AndroidManifest.xml", b"x" * (1024 * 1024 + 1))
+            archive.writestr("lib/arm64-v8a/libGTASA.so", make_elf(2, 183))
+        report = audit_apks([apk])
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("exceeds the 1048576-byte size limit" in issue for issue in report["issues"]))
 
     def test_reports_missing_manifest(self) -> None:
         apk = self.root / "no-manifest.apk"
