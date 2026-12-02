@@ -5,12 +5,18 @@ from the JNI multiplayer bridge in `Client/CustomVehicle/Android`.
 
 ## Supported build profiles
 
-The AML Plugin SDK currently documents these GTA: San Andreas targets:
+The pinned AML Plugin SDK currently documents these GTA: San Andreas targets:
 
-| AML ABI | APK/game target |
+| AML ABI | PSDK game target |
 | --- | --- |
 | `armeabi-v7a` (`AML32`) | GTA: SA v2.00 |
 | `arm64-v8a` (`AML64`) | GTA: SA v2.10 (64-bit) |
+
+The separate SAMP-Mobile source audit covers its `GTA-2.10` branch
+(ARM32/ARM64) and `GTA-2.11` branch (ARM64 only). Those branch labels are
+multiplayer-client labels, not proof of compatibility with the PSDK's GTA game
+profiles. In particular, no AML compatibility claim is made for SAMP-Mobile
+GTA-2.11. See [ANDROID_CLIENT_AUDIT.md](ANDROID_CLIENT_AUDIT.md).
 
 The build intentionally excludes Android `x86` and `x86_64`: those ABIs are
 useful for the portable JNI bridge, but are not AML game profiles documented
@@ -89,15 +95,30 @@ The output is
 `dist/aml-libs/arm64-v8a/libcustom_vehicle_aml.so`. Use
 `APP_ABI=armeabi-v7a` for the 32-bit target.
 
+CI also compiles and executes
+`tests/host_api_probe_check.cpp` with the host C++ compiler before the ARM
+plugin builds. The test covers valid ABI v2 data and fail-closed cases such as
+wrong versions, missing callbacks/capabilities, wrong application/library,
+pointer-size mismatches, and malformed SHA-256 values.
+
 ## Next required milestones
 
-Before enabling any game integration, identify a concrete Android multiplayer
-client and verify its exact game library fingerprint, architecture, RPC
-dispatch points, and main-thread scheduling mechanism. Then add read-only
-compatibility diagnostics for that exact combination. Only after those checks
-and native RenderWare/model-info layouts are independently validated should
-model registration or vehicle mutation be implemented. Unknown builds must
-remain unsupported rather than receiving guessed offsets or layouts.
+The next host-side work belongs in a concrete SAMP-Mobile source build:
+
+1. Export ABI v2 from `libsamp.so` with explicit default visibility and a
+   stable host-context lifetime.
+2. Implement RPC dispatch and outgoing RPC queueing at the existing RakNet
+   boundary without replacing stock handlers.
+3. Provide a game-thread callback and guarantee that unregister drains
+   in-flight work.
+4. Fingerprint the actual installed APK/native libraries and add an explicit
+   allowlist for the exact application, client version, ABI, and game build.
+5. Audit Android model-info, TXD, collision, RenderWare, and vehicle-pool
+   layouts separately for each supported binary.
+
+Until then, do not register callbacks or enable native model operations.
+Unknown builds must remain unsupported rather than receiving guessed offsets
+or layouts.
 
 The PC native renderer remains a separate GTA SA 1.0 US Windows x86 profile.
 No Android runtime compatibility is implied by the shared-core cross-builds.
