@@ -114,11 +114,14 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   when the multiplayer session ends or the adapter shuts down.
 - Exposes `CustomVehicleWindows_PendingVehicleCount`,
   `CustomVehicleWindows_PopPendingVehicle`, and
-  `CustomVehicleWindows_CancelPendingVehicle`. The pop export copies one
-  76-byte `custom_vehicle_stream_in_vehicle_v1` record and must be called only
-  from the verified GTA game thread. It includes the SA-MP vehicle ID, custom
-  model ID, compatible base model ID, transform, health, damage, tuning,
-  paintjob, and colours.
+  `CustomVehicleWindows_CancelPendingVehicle` for external native hosts when
+  the integrated game-thread callback is unavailable. The pop/cancel exports
+  return `0` while the integrated callback is registered so an external host
+  cannot race the internal consumer. The pop export copies one 76-byte
+  `custom_vehicle_stream_in_vehicle_v1` record and must be called only from the
+  verified GTA game thread. It includes the SA-MP vehicle ID, custom model ID,
+  compatible base model ID, transform, health, damage, tuning, paintjob, and
+  colours.
 - Exposes `CustomVehicleWindows_RewriteStreamInVehicle` for native hosts that
   need the same exact 63-byte RPC 164 validation/rewrite operation directly.
   It changes only the four-byte model ID and leaves output/metadata untouched
