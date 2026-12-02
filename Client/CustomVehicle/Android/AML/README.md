@@ -1,72 +1,79 @@
 # Android AML bootstrap
 
-This directory builds a real Android Mod Loader (AML) plugin. It is separate
-from the JNI multiplayer bridge in `Client/CustomVehicle/Android`.
+This directory builds an Android Mod Loader (AML) plugin. It is separate from
+the portable JNI multiplayer bridge in `Client/CustomVehicle/Android`.
 
-## Supported build profiles
+## Supported AML build profiles
 
-The AML Plugin SDK currently documents these GTA: San Andreas targets:
+The pinned AML Plugin SDK documents these GTA: San Andreas targets:
 
-| AML ABI | APK/game target |
+| AML ABI | PSDK game target |
 | --- | --- |
 | `armeabi-v7a` (`AML32`) | GTA: SA v2.00 |
 | `arm64-v8a` (`AML64`) | GTA: SA v2.10 (64-bit) |
 
-The build intentionally excludes Android `x86` and `x86_64`: those ABIs are
-useful for the portable JNI bridge, but are not AML game profiles documented
-by the current plugin SDK. A successful compile for an ABI is not evidence
+The SAMP-Mobile source audit separately covers its `GTA-2.10` branch
+(ARM32/ARM64) and `GTA-2.11` branch (ARM64 only). These are multiplayer-client
+branch labels, not proof of compatibility with the PSDK game profiles. In
+particular, no AML runtime compatibility claim is made for SAMP-Mobile
+GTA-2.11. See [ANDROID_CLIENT_AUDIT.md](ANDROID_CLIENT_AUDIT.md).
+
+The AML build intentionally excludes Android `x86` and `x86_64`: those ABIs
+are useful for the portable JNI bridge, but are not AML game profiles
+documented by the pinned plugin SDK. A successful compile is not evidence
 that an unrelated game build or multiplayer client is compatible.
 
-## Versioned multiplayer-host ABI contract
+## Versioned multiplayer-host ABI v2
 
-`include/custom_vehicle_android_host_api.h` defines a C-compatible, versioned
-interface for an Android multiplayer client to expose to an AML plugin. It
-covers extension RPC observation, outgoing RPC enqueueing, worker-thread asset
-completion, a recurring game-thread callback, and explicit client/game identity
-with capability flags. The ABI uses fixed-width integers, opaque handles,
-caller-provided structure sizes, and borrowed-buffer lifetime rules. Host
-functions return zero for success and a documented negative status otherwise.
-Identity strings are fixed-size, null-terminated values; `game_build_id` must
-identify the exact supported game-library build. Registration handles are
-opaque. A successful unregister guarantees that no later callback for that
-handle will run. Download requests are asynchronous and complete exactly once;
-the callback receives borrowed bytes that must be copied before it returns.
-The C header is compiled as both C and C++ for the two supported ARM profiles.
+`include/custom_vehicle_android_host_api.h` defines a C-compatible host
+interface at ABI version 2. It covers extension RPC registration, outgoing
+RPC enqueueing, worker-thread asset downloads, a game-thread callback, and
+explicit client/game identity.
 
-This is a contract only. The AML bootstrap does not resolve or call
-`custom_vehicle_android_get_host_api`, and the reviewed SAMP-Mobile source does
-not yet export it. Until the exact host client implements the export and its
-lifecycle guarantees, the plugin remains diagnostics-only.
+The identity includes the application ID, client version, pointer size,
+`libGTASA.so` library name, and a 64-character lowercase SHA-256 build
+fingerprint. The host API uses fixed-width integers, opaque registration
+handles, caller-sized structures, and documented buffer lifetimes. The host
+must copy outgoing RPC payloads and download URLs before returning. Download
+completion is exactly once, and callback asset bytes are borrowed only until
+the callback returns. A successful unregister is a drain barrier: no new
+callback starts and all in-flight callbacks have returned before it succeeds.
 
-## Current behavior: diagnostics only
+ABI v2 intentionally differs from the earlier draft ABI v1. Hosts must
+implement the v2 structure and lifetime contract; an ABI v1 provider is
+rejected.
 
-The plugin uses the AML load callbacks and checks, through AML's public
-`GetLib("libGTASA.so")` interface, whether the expected game library is
-present. It performs no memory reads or writes, does not resolve game
-functions, installs no hooks, registers no models, and changes no vehicles.
+## Current behavior: diagnostics-only host probe
 
-This bootstrap is not a custom vehicle implementation yet. It does not
-provide:
+The AML plugin checks that AML reports `libGTASA.so` as loaded. It then uses
+`RTLD_NOLOAD` to inspect an already-loaded `libsamp.so`; it does not load a
+multiplayer host by itself. It resolves only the explicit C symbol
+`custom_vehicle_android_get_host_api` from that library and validates the
+returned ABI version, structure size, required capability bits, function
+pointers, application ID, pointer size, game-library name, and SHA-256 string
+format.
 
-- an incoming/outgoing RakNet RPC hook for any SA-MP/open.mp Android client;
-- a multiplayer-client identity/version check;
-- a game-thread work scheduler;
-- DFF/TXD registration or a RenderWare loader;
-- vehicle model-info registration, construction, collision, or rendering.
+The probe does **not** search unrelated libraries through `RTLD_DEFAULT`.
+It does not register RPC handlers or a game-thread callback. Even a
+structurally valid ABI is not enough to enable native work: no exact Android
+`libGTASA.so` fingerprint has been allowlisted. The plugin performs no game
+hooks, no native model registration, no game-memory reads/writes, and no
+vehicle mutation.
 
-The JNI bridge elsewhere in this directory remains a host integration layer.
-It requires a multiplayer host to supply RPC hooks, downloading, scheduling,
-and the game-specific model loader. An AML plugin loading into standalone GTA
-SA does not automatically gain those multiplayer integration points.
+The two audited SAMP-Mobile branches do not currently export this host API.
+Until a concrete client implements ABI v2 and its exact installed APK/library
+fingerprints are verified, the AML plugin remains diagnostics-only.
 
 ## Build locally
 
 Requirements: Android NDK r30 or compatible, and the AML / AML PSDK source
-trees. The CI workflow checks out pinned revisions so the build is repeatable.
+trees. The GitHub Actions workflow checks out pinned revisions so the build
+is repeatable.
 
 Set the following environment variables to the roots of the two source trees:
 
-- `AML_ROOT`: checkout of `RusJJ/AndroidModLoader` (contains `mod/amlmod.h`);
+- `AML_ROOT`: checkout of `RusJJ/AndroidModLoader` (contains
+  `mod/amlmod.h`);
 - `AML_PSDK_ROOT`: checkout of `AndroidModLoader/aml-psdk` (contains
   `aml-psdk/game_sa/plugin.h`).
 
@@ -89,15 +96,34 @@ The output is
 `dist/aml-libs/arm64-v8a/libcustom_vehicle_aml.so`. Use
 `APP_ABI=armeabi-v7a` for the 32-bit target.
 
+CI first compiles and executes
+`tests/host_api_probe_check.cpp` with the host C++ compiler. It covers valid
+ABI v2 structures and fail-closed cases including unsupported versions,
+missing capabilities or function pointers, wrong application/library
+identity, pointer-size mismatches, and malformed SHA-256 values. These
+host-run tests use a synthetic API table only; they do not open a multiplayer
+library or invoke any host callback. The Android NDK matrix then builds the
+plugin for AML32 and AML64.
+
 ## Next required milestones
 
-Before enabling any game integration, identify a concrete Android multiplayer
-client and verify its exact game library fingerprint, architecture, RPC
-dispatch points, and main-thread scheduling mechanism. Then add read-only
-compatibility diagnostics for that exact combination. Only after those checks
-and native RenderWare/model-info layouts are independently validated should
-model registration or vehicle mutation be implemented. Unknown builds must
-remain unsupported rather than receiving guessed offsets or layouts.
+The next host-side work belongs in a concrete SAMP-Mobile source build:
+
+1. Export ABI v2 from `libsamp.so` with explicit default visibility and a
+   stable host-context lifetime.
+2. Implement RPC dispatch and outgoing RPC queueing at the existing RakNet
+   boundary without replacing stock handlers.
+3. Provide a game-thread callback and guarantee that unregister drains
+   in-flight work.
+4. Fingerprint the actual installed APK/native libraries and add an explicit
+   allowlist for the exact application, client version, ABI, and game build.
+5. Audit Android model-info, TXD, collision, RenderWare, and vehicle-pool
+   layouts separately for every supported binary.
+
+Until those steps are complete, do not register callbacks or enable native
+model operations. Unknown builds must remain unsupported rather than
+receiving guessed offsets or layouts.
 
 The PC native renderer remains a separate GTA SA 1.0 US Windows x86 profile.
-No Android runtime compatibility is implied by the shared-core cross-builds.
+No Android runtime compatibility is implied by shared-core or AML build
+success.

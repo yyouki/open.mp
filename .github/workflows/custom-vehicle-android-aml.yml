@@ -31,6 +31,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test Android host ABI contract
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror \
+            -IClient/CustomVehicle/Android/AML/include \
+            Client/CustomVehicle/Android/AML/tests/host_api_probe_check.cpp \
+            -o "$RUNNER_TEMP/custom-vehicle-host-api-probe-check"
+          "$RUNNER_TEMP/custom-vehicle-host-api-probe-check"
+
       - name: Checkout pinned AML source
         uses: actions/checkout@v4
         with:

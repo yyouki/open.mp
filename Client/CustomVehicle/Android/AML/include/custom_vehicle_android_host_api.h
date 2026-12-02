@@ -8,8 +8,10 @@
 extern "C" {
 #endif
 
-#define CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION 1u
+#define CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION 2u
 #define CUSTOM_VEHICLE_ANDROID_HOST_API_SYMBOL "custom_vehicle_android_get_host_api"
+#define CUSTOM_VEHICLE_ANDROID_HOST_PROVIDER_LIBRARY "libsamp.so"
+#define CUSTOM_VEHICLE_ANDROID_GAME_LIBRARY "libGTASA.so"
 
 #define CUSTOM_VEHICLE_ANDROID_HOST_CAP_RPC_HOOKS (UINT64_C(1) << 0)
 #define CUSTOM_VEHICLE_ANDROID_HOST_CAP_OUTGOING_RPC (UINT64_C(1) << 1)
@@ -51,7 +53,8 @@ typedef struct custom_vehicle_android_client_identity {
     uint32_t pointer_size;
     char application_id[64];
     char client_version[32];
-    char game_build_id[64];
+    /* Exactly 64 lowercase hexadecimal SHA-256 characters plus NUL. */
+    char game_build_id[65];
     char game_library_name[32];
 } custom_vehicle_android_client_identity;
 
@@ -82,9 +85,17 @@ typedef struct custom_vehicle_android_host_api {
         void* host_context, uint8_t rpc_id,
         custom_vehicle_android_rpc_handler callback, void* user_data,
         uint64_t* registration_handle);
-    /* After unregister returns HOST_OK, no callback for that handle may run. */
+
+    /*
+     * Successful unregister is a drain barrier: no new callback starts and
+     * all in-flight callbacks for the handle have returned before it returns.
+     */
     int32_t (*unregister_rpc_handler)(void* host_context, uint64_t registration_handle);
 
+    /*
+     * The host copies payload bytes before returning; callers may release the
+     * buffer immediately after queue_outgoing_rpc returns.
+     */
     int32_t (*queue_outgoing_rpc)(
         void* host_context, uint8_t rpc_id,
         const uint8_t* payload, size_t payload_size);
@@ -92,21 +103,34 @@ typedef struct custom_vehicle_android_host_api {
     int32_t (*register_game_thread_callback)(
         void* host_context, custom_vehicle_android_game_thread_callback callback,
         void* user_data, uint64_t* registration_handle);
-    /* After unregister returns HOST_OK, no future tick may call that handle. */
+
+    /* Successful unregister also drains any game-thread callback in flight. */
     int32_t (*unregister_game_thread_callback)(void* host_context, uint64_t registration_handle);
 
+    /*
+     * The host copies URL bytes before returning. An accepted request completes
+     * exactly once; callback data is borrowed until the callback returns.
+     */
     int32_t (*begin_asset_download)(
         void* host_context, const char* url, uint32_t asset_type,
         uint64_t expected_size, uint32_t expected_crc32,
         custom_vehicle_android_download_callback callback, void* user_data,
         uint64_t* download_handle);
+
     /* Accepted cancellation completes once with DOWNLOAD_CANCELLED. */
     int32_t (*cancel_asset_download)(void* host_context, uint64_t download_handle);
 } custom_vehicle_android_host_api;
 
+/* Resolve this function from an already loaded multiplayer host library. */
+typedef int32_t (*custom_vehicle_android_get_host_api_fn)(
+    uint32_t requested_abi_version,
+    uint32_t caller_struct_size,
+    custom_vehicle_android_host_api* out_api);
+
 /*
  * The multiplayer host must export this C symbol with default visibility,
- * reject unsupported versions/undersized structures, and report bytes initialized.
+ * support caller_struct_size, and set out_api.struct_size to the number of
+ * initialized bytes. ABI v2 requires the complete structure above.
  */
 #if defined(__GNUC__) || defined(__clang__)
 #define CUSTOM_VEHICLE_ANDROID_HOST_EXPORT __attribute__((visibility("default")))

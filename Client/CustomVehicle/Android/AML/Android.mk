@@ -15,6 +15,6 @@ LOCAL_SRC_FILES := src/main.cpp tests/host_api_c_compatibility_check.c
 LOCAL_C_INCLUDES += $(LOCAL_PATH)/include $(AML_ROOT) $(AML_PSDK_ROOT)
 LOCAL_CFLAGS += -std=c11 -Wall -Wextra
 LOCAL_CPPFLAGS += -std=c++17 -O2 -DNDEBUG -Wall -Wextra
-LOCAL_LDLIBS += -llog
+LOCAL_LDLIBS += -llog -ldl
 
 include $(BUILD_SHARED_LIBRARY)
