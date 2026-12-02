@@ -23,25 +23,37 @@ are useful for the portable JNI bridge, but are not AML game profiles
 documented by the pinned plugin SDK. A successful compile is not evidence
 that an unrelated game build or multiplayer client is compatible.
 
-## Versioned multiplayer-host ABI v2
+## Versioned multiplayer-host ABI v3
 
 `include/custom_vehicle_android_host_api.h` defines a C-compatible host
-interface at ABI version 2. It covers extension RPC registration, outgoing
+interface at ABI version 3. It covers extension RPC registration, outgoing
 RPC enqueueing, worker-thread asset downloads, a game-thread callback, and
-explicit client/game identity.
+explicit client/game identity. RPC callbacks can pass through, consume, replace,
+or reject an incoming packet. The host supplies a writable replacement buffer
+and must forward the replacement bytes to the stock RPC handler only when the
+callback returns `REPLACE_PAYLOAD`.
 
 The identity includes the application ID, client version, pointer size,
 `libGTASA.so` library name, and a 64-character lowercase SHA-256 build
 fingerprint. The host API uses fixed-width integers, opaque registration
-handles, caller-sized structures, and documented buffer lifetimes. The host
-must copy outgoing RPC payloads and download URLs before returning. Download
-completion is exactly once, and callback asset bytes are borrowed only until
-the callback returns. A successful unregister is a drain barrier: no new
-callback starts and all in-flight callbacks have returned before it succeeds.
+handles, caller-sized structures, and documented buffer lifetimes. Incoming
+RPC payloads are borrowed for the duration of the callback; replacement bytes
+are written into a host-owned buffer and must not exceed its capacity. For
+RPC 164, the host must provide at least 63 writable bytes because the shared
+adapter rewrites the custom model ID to its compatible base vehicle ID. The
+host must reject input or replacement-buffer sizes above 1 MiB, validate the
+reported output length, and treat unknown callback actions as rejection. The
+callback must not retain input or output pointers.
 
-ABI v2 intentionally differs from the earlier draft ABI v1. Hosts must
-implement the v2 structure and lifetime contract; an ABI v1 provider is
-rejected.
+The host must copy outgoing RPC payloads and download URLs before returning.
+Download completion is exactly once, and callback asset bytes are borrowed
+only until the callback returns. A successful unregister is a drain barrier:
+no new callback starts and all in-flight callbacks have returned before it
+succeeds.
+
+ABI v3 supersedes the earlier draft ABIs v1 and v2 because the RPC callback
+signature changed. Hosts must implement the v3 structure and replacement-buffer
+contract; ABI v1/v2 providers are rejected.
 
 ## Current behavior: diagnostics-only host probe
 
@@ -61,7 +73,7 @@ hooks, no native model registration, no game-memory reads/writes, and no
 vehicle mutation.
 
 The two audited SAMP-Mobile branches do not currently export this host API.
-Until a concrete client implements ABI v2 and its exact installed APK/library
+Until a concrete client implements ABI v3 and its exact installed APK/library
 fingerprints are verified, the AML plugin remains diagnostics-only.
 
 ## APK fingerprint auditor
@@ -73,7 +85,7 @@ version metadata are cross-checked across the base APK and every supplied
 split APK. It also reports SHA-256 hashes and file sizes for packaged
 `libGTASA.so` and `libsamp.so`, checks ELF class, machine type, and
 endianness against each Android ABI directory, and detects conflicting
-library copies across split APKs. The JSON report uses schema version 2.
+library copies across split APKs. The JSON report uses schema version 3.
 
 Run it from the repository root, passing every APK that forms one installed
 client package:
@@ -132,22 +144,24 @@ The output is
 `APP_ABI=armeabi-v7a` for the 32-bit target.
 
 CI compiles and executes the Python APK fingerprint auditor tests and
-`tests/host_api_probe_check.cpp`. The latter covers valid ABI v2 structures
-and fail-closed cases including unsupported versions, missing capabilities
-or function pointers, wrong application/library identity, pointer-size
-mismatches, and malformed SHA-256 values. These host-run tests use synthetic
-APK/ELF fixtures and a synthetic API table only; they do not open a
-multiplayer library or invoke any host callback. The Android NDK matrix then
-builds the plugin for AML32 and AML64.
+`tests/host_api_probe_check.cpp`, and compiles the C compatibility probe.
+The host API tests cover ABI v3 structures, all four RPC dispositions, the
+63-byte RPC 164 replacement buffer contract, and fail-closed cases including
+unsupported versions, missing capabilities or function pointers, wrong
+application/library identity, pointer-size mismatches, and malformed SHA-256
+values. These host-run tests use synthetic APK/ELF fixtures and a synthetic API
+table only; they do not open a multiplayer library or invoke any host callback.
+The Android NDK matrix then builds the plugin for AML32 and AML64.
 
 ## Next required milestones
 
 The next host-side work belongs in a concrete SAMP-Mobile source build:
 
-1. Export ABI v2 from `libsamp.so` with explicit default visibility and a
+1. Export ABI v3 from `libsamp.so` with explicit default visibility and a
    stable host-context lifetime.
 2. Implement RPC dispatch and outgoing RPC queueing at the existing RakNet
-   boundary without replacing stock handlers.
+   boundary without replacing stock handlers; honour PASS_THROUGH, CONSUME,
+   REPLACE_PAYLOAD, and REJECT exactly, including the RPC 164 output buffer.
 3. Provide a game-thread callback and guarantee that unregister drains
    in-flight work.
 4. Fingerprint the actual installed APK/native libraries and add an explicit
