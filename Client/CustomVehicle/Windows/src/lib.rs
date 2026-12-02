@@ -2846,6 +2846,15 @@ unsafe extern "system" fn native_game_tick_callback(
         };
 
         if swap_status == 1 || swap_status == 2 {
+            {
+                let mut bound_ids = context
+                    .bound_vehicle_ids
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if !bound_ids.contains(&request.vehicle_id) {
+                    bound_ids.push(request.vehicle_id);
+                }
+            }
             let mut popped = CustomVehicleStreamInVehicleV1::default();
             let pop_status =
                 unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut popped) };
@@ -2863,12 +2872,19 @@ unsafe extern "system" fn native_game_tick_callback(
         if swap_status != -5 {
             // The native helper either left the base model intact or restored it.
             // Release the just-acquired lease so model retirement cannot be stuck.
-            let _ = unsafe {
+            let released = unsafe {
                 custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
                     backend,
                     &binding,
                 )
-            };
+            } == 1;
+            if released {
+                context
+                    .bound_vehicle_ids
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .retain(|vehicle_id| *vehicle_id != request.vehicle_id);
+            }
             if swap_status == 0 || swap_status == -4 || swap_status == -3 || swap_status == -2 {
                 let mut discarded = CustomVehicleStreamInVehicleV1::default();
                 let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
@@ -2876,6 +2892,15 @@ unsafe extern "system" fn native_game_tick_callback(
         } else {
             // Rollback could not be proven. Keep the binding lease and block model
             // retirement until a later vehicle-remove event confirms teardown.
+            {
+                let mut bound_ids = context
+                    .bound_vehicle_ids
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if !bound_ids.contains(&request.vehicle_id) {
+                    bound_ids.push(request.vehicle_id);
+                }
+            }
             let mut discarded = CustomVehicleStreamInVehicleV1::default();
             let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
         }
