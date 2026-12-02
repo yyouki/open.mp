@@ -2118,10 +2118,13 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
     set_model_index(vehicle, static_cast<std::uint32_t>(expected_base_model_id));
     std::memcpy(vehicle_flags_address, &saved_vehicle_flags, sizeof(saved_vehicle_flags));
     std::memcpy(&after, vehicle, sizeof(after));
-    if (after.model_index != static_cast<std::uint16_t>(expected_base_model_id)
-        || !restore_vehicle_appearance())
+    if (after.model_index != static_cast<std::uint16_t>(expected_base_model_id))
     {
-        return -5;
+        return -5; // The entity may still reference the custom model slot.
+    }
+    if (!restore_vehicle_appearance())
+    {
+        return -6; // Base model is restored, but one appearance component could not be restored.
     }
     return 0;
 }
