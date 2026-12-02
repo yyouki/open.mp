@@ -1,5 +1,5 @@
-#include <gta_sa_vehicle_model_info_layout.hpp>
 #include <custom_vehicle_windows_vehicle_dispatch.hpp>
+#include <gta_sa_vehicle_model_info_layout.hpp>
 
 // This translation unit makes CMake compile the GTA x86 model-info and
 // streaming-table assertions on the Win32 ASI target.
