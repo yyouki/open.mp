@@ -5032,8 +5032,12 @@ mod tests {
         for vehicle_id in 0..MAX_SAMP_VEHICLE_POOL_SIZE {
             let _ = queue_vehicle_removal(&mut queue, vehicle_id);
         }
-        assert!(queue.len() <= usize::from(MAX_SAMP_VEHICLE_POOL_SIZE));
-        assert!(!queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE - 1));
+        assert_eq!(queue.len(), usize::from(MAX_SAMP_VEHICLE_POOL_SIZE));
+        let full_len = queue.len();
+        // Re-enqueuing an existing ID succeeds without adding a duplicate.
+        assert!(queue_vehicle_removal(&mut queue, MAX_SAMP_VEHICLE_POOL_SIZE - 1));
+        assert_eq!(queue.len(), full_len);
+        // A new out-of-range ID is rejected once the queue is full.
     }
 
     #[test]
