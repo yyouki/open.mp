@@ -21,7 +21,9 @@ def make_elf(elf_class: int, machine: int, encoding: int = 1) -> bytes:
     header[4] = elf_class
     header[5] = encoding
     header[6] = 1  # Current ELF identification version.
-    header[18:20] = machine.to_bytes(2, "little" if encoding == 1 else "big")
+    byte_order = "little" if encoding == 1 else "big"
+    header[18:20] = machine.to_bytes(2, byte_order)
+    header[20:24] = (1).to_bytes(4, byte_order)  # Current ELF header version.
     return bytes(header)
 
 
@@ -46,10 +48,25 @@ class InspectElfTests(unittest.TestCase):
         result = inspect_elf(make_elf(2, 183, encoding=2), "arm64-v8a")
         self.assertFalse(result["abi_compatible"])
 
+    def test_accepts_x86_and_x86_64_for_portable_android_targets(self) -> None:
+        self.assertTrue(inspect_elf(make_elf(1, 3), "x86")["abi_compatible"])
+        self.assertTrue(inspect_elf(make_elf(2, 62), "x86_64")["abi_compatible"])
+
     def test_rejects_truncated_or_non_elf_data(self) -> None:
         result = inspect_elf(b"not an elf", "arm64-v8a")
         self.assertFalse(result["elf_valid"])
         self.assertTrue(result["issues"])
+
+        truncated = inspect_elf(make_elf(2, 183)[:32], "arm64-v8a")
+        self.assertFalse(truncated["elf_valid"])
+        self.assertIn("truncated ELF header", truncated["issues"][0])
+
+    def test_rejects_unsupported_elf_header_version(self) -> None:
+        invalid = bytearray(make_elf(2, 183))
+        invalid[20:24] = (2).to_bytes(4, "little")
+        result = inspect_elf(bytes(invalid), "arm64-v8a")
+        self.assertFalse(result["elf_valid"])
+        self.assertIn("ELF header version", result["issues"][0])
 
 
 class ApkAuditTests(unittest.TestCase):
