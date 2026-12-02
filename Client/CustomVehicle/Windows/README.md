@@ -183,7 +183,7 @@ not be called from `DllMain`, a network callback, or the game thread.
 
 ## Native vehicle backend status
 
-For the pinned GTA SA 1.0 US native entry points, RenderWare/TXD loading sequence, collision ownership rules, vehicle-structure pool constraints, and outstanding vehicle-swap blocker, see [NATIVE_BACKEND_AUDIT.md](NATIVE_BACKEND_AUDIT.md).
+For the pinned GTA SA 1.0 US native entry points, RenderWare/TXD loading sequence, collision ownership rules, class-specific vehicle model dispatch, and remaining runtime-validation gaps, see [NATIVE_BACKEND_AUDIT.md](NATIVE_BACKEND_AUDIT.md).
 
 The Windows adapter now exposes a native-facing C header at
 `Windows/include/custom_vehicle_windows.h`. Its RPC-164 decoder returns the
@@ -302,8 +302,10 @@ generation token; duplicate binds for the same vehicle/model are idempotent,
 and a different model cannot take over a still-bound vehicle ID. Releasing a
 binding requires the exact copied token. This prevents stale removal work from
 releasing a lease belonging to a later vehicle that reused the same SA-MP pool
-ID. The network queue and game-thread consumer still need to coordinate this
-API with verified vehicle existence and completed native entity teardown.
+ID. The Windows Rust consumer now coordinates these APIs with verified vehicle
+existence and deferred native entity teardown. RPC 165 only schedules cleanup;
+the binding is released after the old entity no longer references its native
+model slot.
 
 The C ABI destroy functions refuse to discard live ownership state:
 `custom_vehicle_native_vehicle_model_backend_destroy` returns 0 while any
@@ -322,29 +324,24 @@ TXD/animation references, and related native pointers. It may report success
 only after the native model-info slot is empty. Failed cleanup keeps the slot
 retired and reserved for an explicit retry; the slot must never be reused early.
 
-These are lifecycle contracts only. The incoming RPC 164 network hook now
-rewrites custom vehicles to their compatible base IDs and queues copied records.
-The matching RPC 165 handler cancels records that have not yet been popped.
-`CustomVehicleWindows_PopPendingVehicle` exposes that queue to a future
-processing consumer. The pinned SDK game-thread callback now uses a
-non-destructive peek, maps the queue-head SA-MP ID to a GTA vehicle handle, and
-checks entity existence in its scoped context. After that, the Windows x86 helper
-uses the exact GTA SA 1.0 US `CPools::GetVehicle(handle)` entry to read the
-current entity model ID and verifies it against the expected base ID. No pointer
-is retained or exposed. The record remains queued until its model-info clone and DFF clump are active.
-The Rust lifecycle controller then acquires a generation-safe vehicle binding
-and invokes the native class-specific model setter on the verified game thread.
-The helper rejects unknown vtables and verifies the expected base model, custom
-model ownership, and native slot before changing the entity. Vehicle upgrades
-and remap state are snapshotted before the old RW object is deleted and restored
-after the custom model is created; if an upgrade cannot be restored, the helper
-attempts to rebuild the original base vehicle and its appearance.
+These lifecycle contracts are now used by the Windows stream-in consumer. The
+RPC 164 hook rewrites custom IDs to compatible stock base IDs and queues copied
+records. The verified game-thread callback waits until the model-info clone and
+DFF clump are active, resolves the SA-MP vehicle ID to a live GTA handle, and
+uses the native helper to verify the expected base model and custom ownership.
+It then creates a generation-safe binding and dispatches the correct
+class-specific `SetModelIndex` implementation. The helper snapshots upgrades
+and remap state before deleting the old RW object, restores them after the
+custom model is created, and attempts a full base-model rollback if restoration
+fails. Unknown vehicle vtables and mismatched entities fail closed.
 
-RPC 165 removal is deferred until the entity no longer references the leased
-custom slot. Only then is the exact binding token released, allowing model
-retirement. This completes the first integrated stream-in/model-swap path for
-the pinned GTA SA 1.0 US x86 profile, but does not establish runtime correctness
-until tested inside the actual game process.
+RPC 165 cancels a pending stream-in and queues removal for an already-bound
+vehicle. The game-thread consumer releases the exact binding token only after
+the old entity is absent or no longer references the leased custom slot.
+Disconnect schedules all tracked bindings for the same deferred cleanup instead
+of dropping their ownership records. This is the first integrated
+stream-in/model-swap path for the pinned GTA SA 1.0 US x86 profile; it has not
+yet been validated in a running GTA process.
 
 ### Native DFF memory-loader primitives
 
