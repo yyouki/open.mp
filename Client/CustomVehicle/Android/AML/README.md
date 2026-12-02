@@ -64,6 +64,37 @@ The two audited SAMP-Mobile branches do not currently export this host API.
 Until a concrete client implements ABI v2 and its exact installed APK/library
 fingerprints are verified, the AML plugin remains diagnostics-only.
 
+## APK fingerprint auditor
+
+`tools/audit_android_apk.py` reads APK and split-APK files directly as ZIP
+archives. It reports SHA-256 hashes and file sizes for packaged
+`libGTASA.so` and `libsamp.so`, and checks that each ELF class, machine type,
+and endianness match its declared Android ABI directory. It also detects
+conflicting copies of the same library across supplied split APKs.
+
+Run it from the repository root, passing every APK that forms one installed
+client package:
+
+```sh
+python3 Client/CustomVehicle/Android/AML/tools/audit_android_apk.py \
+  path/to/base.apk \
+  path/to/split_config.arm64_v8a.apk \
+  > android-apk-audit.json
+```
+
+The report is local evidence for later review. It does not extract, execute,
+or modify APK contents, and it does not read the application ID from
+`AndroidManifest.xml`. Record the package/application ID and client version
+separately from trusted package metadata or the client source. A matching ELF
+ABI and a SHA-256 hash do not prove that native offsets, object layouts,
+RenderWare behavior, or multiplayer integration are compatible. Do not add a
+hash to the runtime allowlist solely because the audit command succeeds.
+Do not commit or upload proprietary APK files to this repository.
+
+CI runs the synthetic APK/ELF unit tests and the host ABI tests before building
+the AML plugin. The fixtures are generated in temporary directories; CI does
+not need real game APKs.
+
 ## Build locally
 
 Requirements: Android NDK r30 or compatible, and the AML / AML PSDK source
@@ -96,14 +127,14 @@ The output is
 `dist/aml-libs/arm64-v8a/libcustom_vehicle_aml.so`. Use
 `APP_ABI=armeabi-v7a` for the 32-bit target.
 
-CI first compiles and executes
-`tests/host_api_probe_check.cpp` with the host C++ compiler. It covers valid
-ABI v2 structures and fail-closed cases including unsupported versions,
-missing capabilities or function pointers, wrong application/library
-identity, pointer-size mismatches, and malformed SHA-256 values. These
-host-run tests use a synthetic API table only; they do not open a multiplayer
-library or invoke any host callback. The Android NDK matrix then builds the
-plugin for AML32 and AML64.
+CI compiles and executes the Python APK fingerprint auditor tests and
+`tests/host_api_probe_check.cpp`. The latter covers valid ABI v2 structures
+and fail-closed cases including unsupported versions, missing capabilities
+or function pointers, wrong application/library identity, pointer-size
+mismatches, and malformed SHA-256 values. These host-run tests use synthetic
+APK/ELF fixtures and a synthetic API table only; they do not open a
+multiplayer library or invoke any host callback. The Android NDK matrix then
+builds the plugin for AML32 and AML64.
 
 ## Next required milestones
 
