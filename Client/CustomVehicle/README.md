@@ -30,7 +30,7 @@ installed for an unrecognized executable.
 | --- | --- | --- |
 | SA-MP 0.3.7 R1 / R3-1 / R5-1 | Windows x86 network profiles and native pipeline are implemented for GTA SA 1.0 US | In-game spawn, rendering, collision, stream-out and cleanup validation |
 | SA-MP 0.3.7 R2 / R4-2 | Network/download path only | Verified native game-state reader and version-specific vehicle dispatch |
-| SA-MP 0.3.DL R1 | Windows x86 network/download path; native DL artwork RPCs remain untouched | Separate verification of the native vehicle backend with this client; do not consume stock artwork traffic |
+| SA-MP 0.3.DL R1 | Network/download adapter and native game-state gate; stock DL artwork RPCs remain untouched | In-game validation of custom vehicle swap/collision; keep native artwork traffic isolated |
 | Other SA-MP revisions | Not yet supported | Separate executable/network profile and regression tests |
 | open.mp server with a legacy SA-MP client | Server-side extension path exists | A client that negotiates custom RPC 220-227 is still required |
 | Distinct open.mp client binary | Not independently verified | Identify its binary/version and add a dedicated adapter profile |
