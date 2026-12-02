@@ -55,8 +55,9 @@ void probe_multiplayer_host_api(const char* callback_name) noexcept
         CUSTOM_VEHICLE_ANDROID_HOST_PROVIDER_LIBRARY,
         RTLD_NOW | RTLD_NOLOAD);
 
+    // Do not search RTLD_DEFAULT: accept the host contract only from libsamp.so.
     void* symbol = host_library == nullptr
-        ? dlsym(RTLD_DEFAULT, CUSTOM_VEHICLE_ANDROID_HOST_API_SYMBOL)
+        ? nullptr
         : dlsym(host_library, CUSTOM_VEHICLE_ANDROID_HOST_API_SYMBOL);
 
     if (symbol == nullptr)
