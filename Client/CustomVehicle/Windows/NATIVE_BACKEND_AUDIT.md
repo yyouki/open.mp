@@ -329,8 +329,69 @@ streaming record before removing the remaining `TxdDef` entry. The portable
 registry releases its mapping only after the native vacancy probe succeeds.
 
 This connects TXD allocation, memory loading, reference transfer, and teardown
-to the model-resource lifecycle. It does not yet bind spawned SA-MP vehicle
-IDs to custom slots or change a live vehicle's model index.
+to the model-resource lifecycle. The Windows Rust adapter now binds an active
+custom model to the SA-MP vehicle-pool ID using an exact generation token,
+applies the custom native model slot from the verified game-thread callback,
+and defers binding release after RPC 165 until the old GTA entity no longer
+references that slot.
+
+### Guarded live vehicle model swap
+
+The Windows native helper accepts only the pinned GTA SA 1.0 US x86 profile,
+an entity resolved through `CPools::GetVehicle`, the expected stock base model,
+and a custom model-info clone still owned by this backend with its DFF clump
+attached. The SDK vehicle handle is a generation-tagged GTA `CPool` reference,
+not a raw slot index: the helper extracts the slot index from the high bits and
+requires the low-byte generation/state to exactly match the current pool entry
+before calling `CPools::GetVehicle`. The Rust binding record retains that exact
+old handle so a reused SA-MP vehicle ID cannot make cleanup inspect a new entity
+in place of the one that originally acquired the lease. It reads the object's vtable pointer and rejects any value outside
+the exact GTA vehicle vtable whitelist. The dispatch table maps:
+
+| GTA vehicle class/vtable family | `SetModelIndex` entry |
+| --- | ---: |
+| `CAutomobile`, `CPlane`, `CHeli`, `CMonsterTruck`, `CQuadBike`, `CTrailer` | `0x006A6590` |
+| `CBike`, `CBmx` | `0x006B8970` |
+| `CBoat` | `0x006F1140` |
+| `CTrain` | `0x006F5530` |
+
+These addresses and vtable families are taken from the pinned
+[gta-reversed vehicle sources](https://github.com/gta-reversed/gta-reversed/tree/master/source/game_sa/Entity/Vehicle).
+The constexpr dispatch table is compile-time tested for every supported family.
+The generic `CVehicle` base vtable is deliberately excluded; only the ten
+concrete audited vehicle vtables are eligible. Immediately before mutation,
+the native helper reads the live slot-5 `SetModelIndex` and slot-8
+`DeleteRwObject` entries and compares both function addresses with the pinned
+profile. A vtable with patched/replaced entries is rejected instead of trusting
+its vtable address alone. The helper also requires writable memory protection
+for the vehicle flags and upgrade array before attempting to preserve them.
+Unknown, generic, or third-party vtables fail closed.
+
+Before replacing the current RenderWare instance, the helper snapshots
+the `CVehicle` flag word (offset `0x42C`), `m_anUpgrades` (15 signed
+16-bit model IDs at object offset `0x43A`), and the active remap index via
+`CVehicle::GetRemapIndex` (`0x6D0B70`). `CVehicle::DeleteRwObject` (`0x6D6410`) clears remap state and
+removes upgrades, so after the class-specific `SetModelIndex` the helper
+reapplies upgrades through `CVehicle::AddVehicleUpgrade` (`0x6E3290`) and
+restores the remap through `CVehicle::SetRemap` (`0x6D0C00`). If an upgrade
+cannot be restored on the custom clump, it rebuilds the stock base model and
+attempts to restore the same appearance before reporting failure. An unverified
+rollback returns a distinct error and keeps the binding lease so model cleanup
+cannot free a slot still possibly referenced by the entity.
+
+The Rust stream-in consumer binds only after the native model lifecycle reports
+the model active. RPC 165 cancels queued stream-ins and records a deferred
+removal; the exact binding is released only when the current entity is absent
+or its model index no longer equals the bound custom slot. This handles normal
+SA-MP vehicle-ID reuse where the replacement entity has been rewritten to the
+stock base model.
+
+This implementation has compile-time dispatch tests but has **not** been
+validated in a running GTA process. In particular, repeated model swaps,
+collision-bearing DFFs, damage-state clump creation, vehicle upgrade components,
+remap texture dictionaries, and pool reuse require controlled runtime tests.
+Native support remains limited to GTA SA 1.0 US x86; the six network-hook
+profiles do not expand this native executable profile.
 
 MTA's source also confirms the field initialization pattern in
 [`CTxdPoolSA.cpp`](https://github.com/multitheftauto/mtasa-blue/blob/05c79aa03a324070f595f03fb584fbcd0ed86534/Client/game_sa/CTxdPoolSA.cpp)
