@@ -357,9 +357,9 @@ The constexpr dispatch table is compile-time tested for every supported family.
 Unknown/third-party vtables fail closed; this is not a generic vtable-slot guess.
 
 Before replacing the current RenderWare instance, the helper snapshots
-`CVehicle::m_anUpgrades` (15 signed 16-bit model IDs at object offset
-`0x43A`) and the active remap index via `CVehicle::GetRemapIndex`
-(`0x6D0B70`). `CVehicle::DeleteRwObject` (`0x6D6410`) clears remap state and
+the `CVehicle` flag word (offset `0x42C`), `m_anUpgrades` (15 signed
+16-bit model IDs at object offset `0x43A`), and the active remap index via
+`CVehicle::GetRemapIndex` (`0x6D0B70`). `CVehicle::DeleteRwObject` (`0x6D6410`) clears remap state and
 removes upgrades, so after the class-specific `SetModelIndex` the helper
 reapplies upgrades through `CVehicle::AddVehicleUpgrade` (`0x6E3290`) and
 restores the remap through `CVehicle::SetRemap` (`0x6D0C00`). If an upgrade
