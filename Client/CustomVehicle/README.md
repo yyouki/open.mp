@@ -34,7 +34,7 @@ installed for an unrecognized executable.
 | Other SA-MP revisions | Not yet supported | Separate executable/network profile and regression tests |
 | open.mp server with a legacy SA-MP client | Server-side extension path exists | A client that negotiates custom RPC 220-227 is still required |
 | Distinct open.mp client binary | Not independently verified | Identify its binary/version and add a dedicated adapter profile |
-| Android GTA SA multiplayer client | AML diagnostic plugin builds for ARM32/ARM64; JNI/shared core builds for four ABIs | A specific client must export the versioned host ABI and provide verified RPC/game-thread integration plus an Android native model backend |
+| Android GTA SA multiplayer client | Source audits cover SAMP-Mobile GTA-2.10 (ARM32/ARM64) and GTA-2.11 (ARM64); AML ABI v2 probes an already-loaded host export but remains diagnostics-only | A specific client must export ABI v2, provide RPC/game-thread integration, and pass exact APK/game-library fingerprint allowlisting before an Android native model backend is considered |
 | Windows x64 / Linux / macOS | Shared core builds; no native game adapter | Separate runtime backend and verified GTA client for each platform |
 
 The upstream `samp-client-sdk` project describes its ASI host as Windows x86
