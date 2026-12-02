@@ -58,6 +58,28 @@ std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_swap(
     std::uint8_t* output_dispatch_family) noexcept;
 
 /*
+ * Applies one already-loaded custom vehicle model to a live GTA vehicle-pool
+ * entry. The custom model-info clone and DFF clump must be owned by this backend.
+ * The helper accepts only the exact stock base model supplied by the stream-in
+ * record and a recognised GTA SA 1.0 US vehicle vftable. It deletes the old
+ * vehicle RW instance and dispatches the class-specific SetModelIndex routine
+ * (CVehicle, CAutomobile, CBike, CBoat, or CTrain family).
+ *
+ * Returns 1 after the entity model index changes, 2 if already applied, 0 when
+ * the entity is not ready or no change was made, -1 for invalid arguments,
+ * -2 for an unsafe executable/pool layout, -3 for model ownership mismatch,
+ * -4 for an unknown/third-party vehicle vftable, -5 if rollback to the
+ * stock base model could not be verified (retain the binding lease), and -6
+ * if the base model was restored but one appearance component was not.
+ * Must run on the verified game thread.
+ */
+std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t expected_base_model_id,
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept;
+
+/*
  * Read-only native model-info table vacancy check for the separate GTA model
  * slot namespace (612-19999). The server's custom ID (30001-32767) must never
  * be passed as a GTA table index, and this index is unrelated to a CTxdPool
