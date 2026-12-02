@@ -1,8 +1,9 @@
-//! Windows x86 SA-MP network/download adapter.
+//! Windows x86 SA-MP network/download and native vehicle adapter.
 //!
-//! Native vehicle model registration, clump attachment, and vehicle swapping remain
-//! disabled. Verified TXD downloads are retained and parsed by the guarded GTA SA
-//! 1.0 US x86 loader on the verified game thread; DFF parsing/rendering is separate.
+//! The guarded GTA SA 1.0 US x86 game-thread path registers vehicle model-info,
+//! loads verified TXD/DFF assets, attaches clumps, and applies class-specific
+//! model swaps to queued vehicles. Runtime rendering/collision behaviour still
+//! requires validation inside the actual game process.
 
 #[cfg(not(all(windows, target_arch = "x86")))]
 compile_error!("custom-vehicle-windows supports only 32-bit Windows x86 targets");
