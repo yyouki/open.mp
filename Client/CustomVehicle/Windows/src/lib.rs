@@ -123,6 +123,7 @@ type NativeModelSlotVacancyCallback =
     unsafe extern "C" fn(user_data: *mut c_void, native_model_slot: i32) -> i32;
 type NativeModelCreateCallback = unsafe extern "C" fn(
     user_data: *mut c_void,
+    native_model_slot: i32,
     model: *const CustomVehicleModelRequestV1,
 ) -> i32;
 type NativeModelLoadCallback = unsafe extern "C" fn(
@@ -1113,32 +1114,16 @@ unsafe extern "C" fn native_model_slot_vacancy_callback(
 
 unsafe extern "C" fn native_model_create_callback(
     user_data: *mut c_void,
+    native_model_slot: i32,
     model: *const CustomVehicleModelRequestV1,
 ) -> i32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if user_data.is_null() || model.is_null() {
             return 0;
         }
-        let context = &*user_data.cast::<BridgeContext>();
         let request = &*model;
         if !(MIN_CUSTOM_VEHICLE_MODEL_ID..=MAX_CUSTOM_VEHICLE_MODEL_ID)
             .contains(&request.new_id)
-        {
-            return 0;
-        }
-
-        // The callback ABI carries only the model record; resolve its model-info
-        // table slot from the native vehicle-model backend's ownership registry.
-        let backend = context.vehicle_model_backend.load(Ordering::Acquire);
-        if backend.is_null() {
-            return 0;
-        }
-        let mut native_model_slot = -1;
-        if custom_vehicle_native_vehicle_model_backend_find(
-            backend,
-            request.new_id,
-            &mut native_model_slot,
-        ) != 1
         {
             return 0;
         }
