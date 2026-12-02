@@ -71,30 +71,39 @@ call `hasAsset(type, checksum, expectedSize)` to re-read and verify the file
 from disk. Only then should the host pass `assetPath(type, checksum)` to its
 model loader.
 
-## AML integration track (not implemented yet)
+## AML integration track
 
-A Windows `.asi` cannot be loaded into an Android game process. The intended
-Android runtime path is a separate Android Mod Loader (AML) native mod built
-as an ARM `.so`; it is not the same artifact as the JNI bridge described above.
-The portable Shared core can be reused, but the current
-`libcustom_vehicle_android.so` is a JNI library and does not yet declare AML
-mod metadata or implement AML entry points.
+A standalone, diagnostics-only AML native module now lives in `AML/`. It builds
+as an Android `.so` and is separate from the JNI bridge described above. Its
+load callbacks use AML's public interface to check whether `libGTASA.so` is
+present. The returned address is not dereferenced; the module does not read or
+write game memory, resolve native functions, install hooks, or modify vehicles.
 
-The current AML documentation describes ARM-only plugin ABIs:
-`armeabi-v7a` (`AML32`) and `arm64-v8a` (`AML64`). Its plugin SDK currently
-lists GTA: SA v2.00 and GTA: SA v2.10 (64-bit) as supported game targets.
-Therefore the existing Android `x86` and `x86_64` CI builds validate only the
-portable/JNI layer; they do not establish AML runtime support for those ABIs.
-Each target APK still needs its own verified executable/library fingerprint,
-per-version offsets and structure layouts, and tested multiplayer-client hooks.
-Do not reuse GTA SA 1.0 US PC addresses or x86 layouts on Android. Unknown game
-builds must fail closed.
+The AML Plugin SDK documents these game profiles:
 
-The first Android native milestone should be an AML module for one explicitly
-identified GTA SA Android build and ABI, with load/unload safety and read-only
-runtime diagnostics before adding model registration or vehicle mutation. The
-module must also identify a concrete Android SA-MP/open.mp client; loading into
-the standalone GTA SA process does not by itself provide multiplayer RPC hooks.
+- `armeabi-v7a` (`AML32`) for GTA: SA v2.00;
+- `arm64-v8a` (`AML64`) for GTA: SA v2.10 (64-bit).
+
+The dedicated `custom-vehicle-android-aml.yml` workflow builds both profiles
+using pinned AML/Plugin SDK revisions and a checksum-verified Android NDK.
+The existing Android `x86` and `x86_64` CI builds validate only the portable
+JNI/shared-core layer; they are not AML game profiles. A successful AML build
+also does not establish runtime compatibility with every APK or multiplayer
+client. Do not reuse GTA SA 1.0 US PC addresses or x86 layouts on Android.
+Unknown game builds must fail closed.
+
+This bootstrap is not an Android custom vehicle renderer. It does not yet
+implement an incoming/outgoing RakNet hook for an Android multiplayer client,
+download integration, game-thread scheduling, RenderWare DFF/TXD loading,
+vehicle model-info registration, collision setup, or vehicle mutation.
+Loading an AML mod into standalone GTA SA does not by itself provide the
+multiplayer RPC hooks required by an SA-MP/open.mp client.
+
+The next Android milestone is to select and audit one concrete Android
+multiplayer client and exact game APK/build for each target ABI. Its library
+fingerprint, RPC dispatch points, game-thread scheduler, RenderWare loader, and
+model-info layouts must be independently verified before any game hooks or
+memory mutation are added.
 
 ## What this does not provide
 
