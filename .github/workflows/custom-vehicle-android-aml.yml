@@ -15,12 +15,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name }}
+  group: ${ github.workflow }-${ github.event.pull_request.number || github.ref_name }-${ github.event_name }
   cancel-in-progress: true
 
 jobs:
   build:
-    name: AML plugin (${{ matrix.abi }})
+    name: AML plugin (${ matrix.abi })
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,6 +30,18 @@ jobs:
           - arm64-v8a
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Test Android APK fingerprint auditor
+        run: |
+          python -m unittest discover \
+            -s Client/CustomVehicle/Android/AML/tests \
+            -p "test_audit_android_apk.py" \
+            -v
 
       - name: Test Android host ABI contract
         run: |
@@ -71,7 +83,7 @@ jobs:
             NDK_APPLICATION_MK="$GITHUB_WORKSPACE/Client/CustomVehicle/Android/AML/Application.mk" \
             AML_ROOT="$GITHUB_WORKSPACE/build/aml-core" \
             AML_PSDK_ROOT="$GITHUB_WORKSPACE/build/aml-psdk" \
-            APP_ABI="${{ matrix.abi }}" \
+            APP_ABI="${ matrix.abi }" \
             APP_PLATFORM=android-24 \
             NDK_OUT="$GITHUB_WORKSPACE/build/aml-obj" \
             NDK_LIBS_OUT="$GITHUB_WORKSPACE/dist/aml-libs" \
@@ -80,12 +92,12 @@ jobs:
       - name: Stage AML plugin
         run: |
           mkdir -p dist
-          cp "dist/aml-libs/${{ matrix.abi }}/libcustom_vehicle_aml.so" \
-            "dist/custom_vehicle_aml-${{ matrix.abi }}.so"
+          cp "dist/aml-libs/${ matrix.abi }/libcustom_vehicle_aml.so" \
+            "dist/custom_vehicle_aml-${ matrix.abi }.so"
 
       - name: Upload AML plugin
         uses: actions/upload-artifact@v4
         with:
-          name: custom-vehicle-aml-${{ matrix.abi }}
-          path: dist/custom_vehicle_aml-${{ matrix.abi }}.so
+          name: custom-vehicle-aml-${ matrix.abi }
+          path: dist/custom_vehicle_aml-${ matrix.abi }.so
           if-no-files-found: error
