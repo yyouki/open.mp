@@ -134,7 +134,9 @@ static_assert(vehiclePoolIndexFromReference(0x00012345) == 0x123u);
 static_assert(vehiclePoolStateFromReference(0x00012345) == 0x45u);
 using namespace custom_vehicle::gta_sa::vehicle;
 
-static_assert(resolveSetModelIndexFunction(VehicleVtableAddress) == VehicleSetModelIndexAddress);
+static_assert(VehicleSetModelIndexVtableSlot == 5u);
+static_assert(VehicleDeleteRwObjectVtableSlot == 8u);
+static_assert(resolveSetModelIndexFunction(VehicleVtableAddress) == 0u);
 static_assert(resolveSetModelIndexFunction(AutomobileVtableAddress) == AutomobileSetModelIndexAddress);
 static_assert(resolveSetModelIndexFunction(PlaneVtableAddress) == AutomobileSetModelIndexAddress);
 static_assert(resolveSetModelIndexFunction(HeliVtableAddress) == AutomobileSetModelIndexAddress);

@@ -350,7 +350,6 @@ the exact GTA vehicle vtable whitelist. The dispatch table maps:
 
 | GTA vehicle class/vtable family | `SetModelIndex` entry |
 | --- | ---: |
-| `CVehicle` | `0x006D6A40` |
 | `CAutomobile`, `CPlane`, `CHeli`, `CMonsterTruck`, `CQuadBike`, `CTrailer` | `0x006A6590` |
 | `CBike`, `CBmx` | `0x006B8970` |
 | `CBoat` | `0x006F1140` |
@@ -359,7 +358,14 @@ the exact GTA vehicle vtable whitelist. The dispatch table maps:
 These addresses and vtable families are taken from the pinned
 [gta-reversed vehicle sources](https://github.com/gta-reversed/gta-reversed/tree/master/source/game_sa/Entity/Vehicle).
 The constexpr dispatch table is compile-time tested for every supported family.
-Unknown/third-party vtables fail closed; this is not a generic vtable-slot guess.
+The generic `CVehicle` base vtable is deliberately excluded; only the ten
+concrete audited vehicle vtables are eligible. Immediately before mutation,
+the native helper reads the live slot-5 `SetModelIndex` and slot-8
+`DeleteRwObject` entries and compares both function addresses with the pinned
+profile. A vtable with patched/replaced entries is rejected instead of trusting
+its vtable address alone. The helper also requires writable memory protection
+for the vehicle flags and upgrade array before attempting to preserve them.
+Unknown, generic, or third-party vtables fail closed.
 
 Before replacing the current RenderWare instance, the helper snapshots
 the `CVehicle` flag word (offset `0x42C`), `m_anUpgrades` (15 signed
