@@ -24,8 +24,14 @@ interface for an Android multiplayer client to expose to an AML plugin. It
 covers extension RPC observation, outgoing RPC enqueueing, worker-thread asset
 completion, a recurring game-thread callback, and explicit client/game identity
 with capability flags. The ABI uses fixed-width integers, opaque handles,
-caller-provided structure sizes, and borrowed-buffer lifetime rules. AML CI
-compiles this header as both C and C++ for the two supported ARM profiles.
+caller-provided structure sizes, and borrowed-buffer lifetime rules. Host
+functions return zero for success and a documented negative status otherwise.
+Identity strings are fixed-size, null-terminated values; `game_build_id` must
+identify the exact supported game-library build. Registration handles are
+opaque. A successful unregister guarantees that no later callback for that
+handle will run. Download requests are asynchronous and complete exactly once;
+the callback receives borrowed bytes that must be copied before it returns.
+The C header is compiled as both C and C++ for the two supported ARM profiles.
 
 This is a contract only. The AML bootstrap does not resolve or call
 `custom_vehicle_android_get_host_api`, and the reviewed SAMP-Mobile source does

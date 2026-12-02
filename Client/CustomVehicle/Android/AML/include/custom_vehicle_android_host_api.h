@@ -24,6 +24,17 @@ extern "C" {
      CUSTOM_VEHICLE_ANDROID_HOST_CAP_ASSET_DOWNLOAD | \
      CUSTOM_VEHICLE_ANDROID_HOST_CAP_PROFILE_IDENTITY)
 
+typedef enum custom_vehicle_android_host_status {
+    CUSTOM_VEHICLE_ANDROID_HOST_OK = 0,
+    CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT = -1,
+    CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_ABI = -2,
+    CUSTOM_VEHICLE_ANDROID_HOST_INSUFFICIENT_BUFFER = -3,
+    CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_CLIENT = -4,
+    CUSTOM_VEHICLE_ANDROID_HOST_RESOURCE_LIMIT = -5,
+    CUSTOM_VEHICLE_ANDROID_HOST_SHUTTING_DOWN = -6,
+    CUSTOM_VEHICLE_ANDROID_HOST_BUSY = -7
+} custom_vehicle_android_host_status;
+
 typedef enum custom_vehicle_android_rpc_action {
     CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH = 0,
     CUSTOM_VEHICLE_ANDROID_RPC_CONSUME = 1
@@ -38,14 +49,17 @@ typedef enum custom_vehicle_android_download_status {
 typedef struct custom_vehicle_android_client_identity {
     uint32_t struct_size;
     uint32_t pointer_size;
-    uint64_t capabilities;
     char application_id[64];
     char client_version[32];
     char game_build_id[64];
     char game_library_name[32];
 } custom_vehicle_android_client_identity;
 
-/* Incoming RPCs may run on a network thread; payload memory is borrowed. */
+/*
+ * Incoming RPCs may run on a network thread; payload memory is borrowed.
+ * Return PASS_THROUGH to continue the original handler chain, or CONSUME to
+ * prevent the stock handler from receiving this extension RPC.
+ */
 typedef int32_t (*custom_vehicle_android_rpc_handler)(
     void* user_data, uint8_t rpc_id, const uint8_t* payload, size_t payload_size);
 
@@ -63,10 +77,12 @@ typedef struct custom_vehicle_android_host_api {
     void* host_context;
     custom_vehicle_android_client_identity identity;
 
+    /* All host functions return HOST_OK (0) or a negative host status. */
     int32_t (*register_rpc_handler)(
         void* host_context, uint8_t rpc_id,
         custom_vehicle_android_rpc_handler callback, void* user_data,
         uint64_t* registration_handle);
+    /* After unregister returns HOST_OK, no callback for that handle may run. */
     int32_t (*unregister_rpc_handler)(void* host_context, uint64_t registration_handle);
 
     int32_t (*queue_outgoing_rpc)(
@@ -76,6 +92,7 @@ typedef struct custom_vehicle_android_host_api {
     int32_t (*register_game_thread_callback)(
         void* host_context, custom_vehicle_android_game_thread_callback callback,
         void* user_data, uint64_t* registration_handle);
+    /* After unregister returns HOST_OK, no future tick may call that handle. */
     int32_t (*unregister_game_thread_callback)(void* host_context, uint64_t registration_handle);
 
     int32_t (*begin_asset_download)(
@@ -83,6 +100,7 @@ typedef struct custom_vehicle_android_host_api {
         uint64_t expected_size, uint32_t expected_crc32,
         custom_vehicle_android_download_callback callback, void* user_data,
         uint64_t* download_handle);
+    /* Accepted cancellation completes once with DOWNLOAD_CANCELLED. */
     int32_t (*cancel_asset_download)(void* host_context, uint64_t download_handle);
 } custom_vehicle_android_host_api;
 
