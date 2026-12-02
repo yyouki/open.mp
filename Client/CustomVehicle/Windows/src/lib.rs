@@ -5201,6 +5201,7 @@ pub extern "system" fn CustomVehicleWindows_CancelPendingVehicle(vehicle_id: u16
 #[cfg(test)]
 mod tests {
     use super::{
+        FIRST_DYNAMIC_VEHICLE_MODEL_INFO_SLOT, LAST_VEHICLE_MODEL_INFO_SLOT,
         cache_path, crc32, is_expected_base_vehicle_model, is_valid_txd_pool_slot,
         queue_vehicle_removal, vehicle_swap_preflight_allows_binding,
         MAX_SAMP_VEHICLE_POOL_SIZE, normalize_native_txd_slot_vacancy,
