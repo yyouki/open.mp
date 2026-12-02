@@ -4,13 +4,15 @@
 
 #include <custom_vehicle_windows_native.hpp>
 #include <custom_vehicle_windows_rw_stream.hpp>
-#include <gta_sa_vehicle_model_info_layout.hpp>
 #include <custom_vehicle_windows_txd_pool.hpp>
+#include <custom_vehicle_windows_vehicle_dispatch.hpp>
+#include <gta_sa_vehicle_model_info_layout.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -42,10 +44,6 @@ inline constexpr std::uintptr_t RpClumpStreamReadAddress = 0x0074B420u;
 inline constexpr std::uintptr_t RpClumpDestroyAddress = 0x0074A310u;
 inline constexpr std::uintptr_t VehicleModelInfoSetClumpAddress = 0x004C95C0u;
 inline constexpr std::uintptr_t VehicleModelInfoDeleteRwObjectAddress = 0x004C9890u;
-inline constexpr std::uintptr_t AutomobileSetModelIndexAddress = 0x006A6590u;
-inline constexpr std::uintptr_t BikeSetModelIndexAddress = 0x006B8970u;
-inline constexpr std::uintptr_t BoatSetModelIndexAddress = 0x006F1140u;
-inline constexpr std::uintptr_t TrainSetModelIndexAddress = 0x006F5530u;
 inline constexpr std::uintptr_t VehicleStructurePoolPointerAddress = 0x00B4E680u;
 inline constexpr std::size_t EntityModelIndexOffset = 0x22u;
 inline constexpr std::size_t EntityInfoOffset = 0x36u;
@@ -498,18 +496,23 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, AutomobileSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, BikeSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, BoatSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::AutomobileSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, TrainSetModelIndexAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::BikeSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers,
-            first_section,
-            section_count,
-            custom_vehicle::gta_sa::VehicleEntityDeleteRwObjectAddress);
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::BoatSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::TrainSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleGetRemapIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleSetRemapAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleAddUpgradeAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1806,7 +1809,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     std::int32_t gta_vehicle_handle,
     std::int32_t* output_model_id) noexcept
 {
-    if (output_model_id == nullptr || gta_vehicle_handle <= 0)
+    if (output_model_id == nullptr || gta_vehicle_handle < 0)
     {
         return -1;
     }
@@ -1838,6 +1841,25 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
         || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
     {
         return -2;
+    }
+
+    // CPools::GetVehicle consumes a CPool reference, not a raw slot index:
+    // high bits contain the slot index and the low byte contains its generation.
+    const auto vehicle_pool_index =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolIndexFromReference(gta_vehicle_handle);
+    const auto vehicle_pool_generation =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolStateFromReference(gta_vehicle_handle);
+    if (vehicle_pool_index >= vehicle_pool.capacity)
+    {
+        return 0;
+    }
+    const auto* vehicle_slot_states =
+        static_cast<const std::uint8_t*>(vehicle_pool.slot_states);
+    const auto vehicle_slot_state = vehicle_slot_states[vehicle_pool_index];
+    if (vehicle_slot_state != vehicle_pool_generation
+        || (vehicle_slot_state & PoolSlotEmptyMask) != 0u)
+    {
+        return 0;
     }
 
     using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
@@ -1882,7 +1904,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
             output_delete_rw_object_address, sizeof(*output_delete_rw_object_address))
         || !isCommittedWritableRange(output_vehicle_type, sizeof(*output_vehicle_type))
         || !isCommittedWritableRange(output_dispatch_family, sizeof(*output_dispatch_family))
-        || gta_vehicle_handle <= 0
+        || gta_vehicle_handle < 0
         || expected_base_model_id < 400
         || expected_base_model_id > 611
         || custom_model_id < FirstCustomVehicleModelId
@@ -1957,6 +1979,24 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
         || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
     {
         return -2;
+    }
+
+    // Match the exact CPool generation before resolving the vehicle handle.
+    const auto vehicle_pool_index =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolIndexFromReference(gta_vehicle_handle);
+    const auto vehicle_pool_generation =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolStateFromReference(gta_vehicle_handle);
+    if (vehicle_pool_index >= vehicle_pool.capacity)
+    {
+        return 0;
+    }
+    const auto* vehicle_slot_states =
+        static_cast<const std::uint8_t*>(vehicle_pool.slot_states);
+    const auto vehicle_slot_state = vehicle_slot_states[vehicle_pool_index];
+    if (vehicle_slot_state != vehicle_pool_generation
+        || (vehicle_slot_state & PoolSlotEmptyMask) != 0u)
+    {
+        return 0;
     }
 
     using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
@@ -2111,6 +2151,281 @@ extern "C" std::int32_t custom_vehicle_windows_native_preflight_vehicle_model_sw
     *output_vehicle_type = vehicle_type;
     *output_dispatch_family = static_cast<std::uint8_t>(dispatch_profile.family);
     return 1;
+}
+
+extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
+    std::int32_t gta_vehicle_handle,
+    std::int32_t expected_base_model_id,
+    std::int32_t custom_model_id,
+    std::int32_t native_model_slot) noexcept
+{
+    if (gta_vehicle_handle < 0
+        || expected_base_model_id < 400
+        || expected_base_model_id > 611
+        || custom_model_id < FirstCustomVehicleModelId
+        || custom_model_id > LastCustomVehicleModelId
+        || native_model_slot < FirstDynamicVehicleModelInfoSlot
+        || native_model_slot > LastVehicleModelInfoSlot)
+    {
+        return -1;
+    }
+    if (!hasExpectedGtaExecutableImageLayout())
+    {
+        return -2;
+    }
+
+    const auto ownership_index = customVehicleModelOwnershipIndex(custom_model_id);
+    auto& ownership = AllocatedVehicleModelInfoByThisBackend[ownership_index];
+    if (!ownership.owned
+        || ownership.custom_model_id != custom_model_id
+        || ownership.native_model_slot != native_model_slot
+        || ownership.base_model_id != expected_base_model_id
+        || ownership.clone == nullptr
+        || !ownership.clump_attached
+        || !isCommittedReadableRange(ownership.clone, sizeof(*ownership.clone)))
+    {
+        return -3;
+    }
+
+    void* published_model_info = nullptr;
+    if (!readModelInfoPointer(native_model_slot, published_model_info, false)
+        || published_model_info != ownership.clone)
+    {
+        return -3;
+    }
+
+    constexpr std::uintptr_t VehiclePoolPointerAddress = 0x00B74494u;
+    const auto* vehicle_pool_pointer = reinterpret_cast<const void*>(VehiclePoolPointerAddress);
+    if (!isCommittedReadableRange(vehicle_pool_pointer, sizeof(void*)))
+    {
+        return -2;
+    }
+
+    VehiclePoolLayout vehicle_pool {};
+    void* vehicle_pool_address = nullptr;
+    std::memcpy(&vehicle_pool_address, vehicle_pool_pointer, sizeof(vehicle_pool_address));
+    if (!isCommittedReadableRange(vehicle_pool_address, sizeof(vehicle_pool)))
+    {
+        return -2;
+    }
+    std::memcpy(&vehicle_pool, vehicle_pool_address, sizeof(vehicle_pool));
+    if (vehicle_pool.capacity < MinimumVehiclePoolCapacity
+        || vehicle_pool.capacity > MaximumVehiclePoolCapacity
+        || !isCommittedReadableRange(vehicle_pool.storage, 1u)
+        || !isCommittedReadableRange(vehicle_pool.slot_states, vehicle_pool.capacity))
+    {
+        return -2;
+    }
+
+    // CPools::GetVehicle consumes a CPool reference, not a raw slot index:
+    // high bits contain the slot index and the low byte contains its generation.
+    const auto vehicle_pool_index =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolIndexFromReference(gta_vehicle_handle);
+    const auto vehicle_pool_generation =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolStateFromReference(gta_vehicle_handle);
+    if (vehicle_pool_index >= vehicle_pool.capacity)
+    {
+        return 0;
+    }
+    const auto* vehicle_slot_states =
+        static_cast<const std::uint8_t*>(vehicle_pool.slot_states);
+    const auto vehicle_slot_state = vehicle_slot_states[vehicle_pool_index];
+    if (vehicle_slot_state != vehicle_pool_generation
+        || (vehicle_slot_state & PoolSlotEmptyMask) != 0u)
+    {
+        return 0;
+    }
+
+    using GetVehicleFunction = void* (__cdecl*)(std::int32_t);
+    const auto get_vehicle = reinterpret_cast<GetVehicleFunction>(CpoolsGetVehicleAddress);
+    void* vehicle = get_vehicle(gta_vehicle_handle);
+    if (!isCommittedReadableRange(vehicle, sizeof(EntityProbeLayout)))
+    {
+        return 0;
+    }
+
+    EntityProbeLayout before {};
+    std::memcpy(&before, vehicle, sizeof(before));
+    if ((before.entity_info & EntityTypeMask) != EntityTypeVehicle)
+    {
+        return 0;
+    }
+    if (before.model_index == static_cast<std::uint16_t>(native_model_slot))
+    {
+        return 2; // Idempotent: this entity already uses the requested native model slot.
+    }
+    if (before.model_index != static_cast<std::uint16_t>(expected_base_model_id))
+    {
+        return 0; // Never replace a vehicle that has changed since the RPC was queued.
+    }
+
+    std::uintptr_t vtable = 0u;
+    if (!isCommittedReadableRange(vehicle, sizeof(vtable)))
+    {
+        return -2;
+    }
+    std::memcpy(&vtable, vehicle, sizeof(vtable));
+    constexpr auto SetModelIndexSlotOffset =
+        custom_vehicle::gta_sa::vehicle::VehicleSetModelIndexVtableSlot * sizeof(std::uint32_t);
+    constexpr auto DeleteRwObjectSlotOffset =
+        custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectVtableSlot * sizeof(std::uint32_t);
+    constexpr auto RequiredVtableBytes = DeleteRwObjectSlotOffset + sizeof(std::uint32_t);
+    if (vtable == 0u
+        || RequiredVtableBytes > std::numeric_limits<std::uintptr_t>::max() - vtable
+        || !isCommittedReadableRange(
+            reinterpret_cast<const void*>(vtable), RequiredVtableBytes))
+    {
+        return -2;
+    }
+
+    const std::uintptr_t set_model_index_address =
+        custom_vehicle::gta_sa::vehicle::resolveSetModelIndexFunction(vtable);
+    if (set_model_index_address == 0u)
+    {
+        return -4; // Unknown, generic, or third-party vehicle vtable: fail closed.
+    }
+
+    // Check the live virtual entries, not only the vtable's address. This also
+    // rejects runtime hooks that replace either audited dispatch target.
+    std::uint32_t live_set_model_index_address = 0u;
+    std::uint32_t live_delete_rw_object_address = 0u;
+    std::memcpy(
+        &live_set_model_index_address,
+        reinterpret_cast<const void*>(vtable + SetModelIndexSlotOffset),
+        sizeof(live_set_model_index_address));
+    std::memcpy(
+        &live_delete_rw_object_address,
+        reinterpret_cast<const void*>(vtable + DeleteRwObjectSlotOffset),
+        sizeof(live_delete_rw_object_address));
+    if (live_set_model_index_address != set_model_index_address
+        || live_delete_rw_object_address
+            != custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)
+    {
+        return -4; // Live slot 5/8 no longer matches the pinned class profile.
+    }
+
+    using DeleteRwObjectFunction = void (__thiscall*)(void*);
+    using SetModelIndexFunction = void (__thiscall*)(void*, std::uint32_t);
+    using GetRemapIndexFunction = std::int32_t (__thiscall*)(void*);
+    using SetRemapFunction = void (__thiscall*)(void*, std::int32_t);
+    using AddVehicleUpgradeFunction = void (__thiscall*)(void*, std::int32_t);
+
+    constexpr auto UpgradeBytes =
+        custom_vehicle::gta_sa::vehicle::VehicleUpgradeCount * sizeof(std::int16_t);
+    auto* vehicle_bytes = static_cast<std::uint8_t*>(vehicle);
+    auto* upgrade_bytes = vehicle_bytes
+        + custom_vehicle::gta_sa::vehicle::VehicleUpgradesOffset;
+    auto* vehicle_flags_address = vehicle_bytes
+        + custom_vehicle::gta_sa::vehicle::VehicleFlagsOffset;
+    if (!isCommittedWritableRange(vehicle_flags_address, sizeof(std::uint32_t)))
+    {
+        return -2;
+    }
+    std::uint32_t saved_vehicle_flags = 0u;
+    std::memcpy(&saved_vehicle_flags, vehicle_flags_address, sizeof(saved_vehicle_flags));
+    if (!isCommittedWritableRange(upgrade_bytes, UpgradeBytes))
+    {
+        return -2;
+    }
+
+    std::array<std::int16_t, custom_vehicle::gta_sa::vehicle::VehicleUpgradeCount> saved_upgrades {};
+    std::memcpy(saved_upgrades.data(), upgrade_bytes, UpgradeBytes);
+    for (const auto upgrade_model_id : saved_upgrades)
+    {
+        if (upgrade_model_id < -1 || upgrade_model_id > LastVehicleModelInfoSlot)
+        {
+            return -3;
+        }
+    }
+
+    const auto get_remap_index =
+        reinterpret_cast<GetRemapIndexFunction>(custom_vehicle::gta_sa::vehicle::VehicleGetRemapIndexAddress);
+    const auto set_remap =
+        reinterpret_cast<SetRemapFunction>(custom_vehicle::gta_sa::vehicle::VehicleSetRemapAddress);
+    const auto add_vehicle_upgrade =
+        reinterpret_cast<AddVehicleUpgradeFunction>(custom_vehicle::gta_sa::vehicle::VehicleAddUpgradeAddress);
+    const auto saved_remap_index = get_remap_index(vehicle);
+    if (saved_remap_index < -1 || saved_remap_index >= 4)
+    {
+        return -3;
+    }
+
+    const auto restore_vehicle_appearance = [&]() noexcept {
+        std::array<std::int16_t, custom_vehicle::gta_sa::vehicle::VehicleUpgradeCount> current_upgrades {};
+        std::memcpy(current_upgrades.data(), upgrade_bytes, UpgradeBytes);
+        for (const auto upgrade_model_id : saved_upgrades)
+        {
+            if (upgrade_model_id == -1)
+            {
+                continue;
+            }
+            const auto found = std::find(
+                current_upgrades.begin(),
+                current_upgrades.end(),
+                upgrade_model_id);
+            if (found == current_upgrades.end())
+            {
+                add_vehicle_upgrade(vehicle, upgrade_model_id);
+                std::memcpy(current_upgrades.data(), upgrade_bytes, UpgradeBytes);
+            }
+        }
+
+        if (saved_remap_index >= 0)
+        {
+            set_remap(vehicle, saved_remap_index);
+        }
+
+        std::memcpy(current_upgrades.data(), upgrade_bytes, UpgradeBytes);
+        for (const auto upgrade_model_id : saved_upgrades)
+        {
+            if (upgrade_model_id == -1)
+            {
+                continue;
+            }
+            if (std::find(
+                    current_upgrades.begin(),
+                    current_upgrades.end(),
+                    upgrade_model_id) == current_upgrades.end())
+            {
+                return false;
+            }
+        }
+        return saved_remap_index == -1
+            || get_remap_index(vehicle) == saved_remap_index;
+    };
+
+    const auto set_model_index =
+        reinterpret_cast<SetModelIndexFunction>(set_model_index_address);
+    const auto delete_rw_object =
+        reinterpret_cast<DeleteRwObjectFunction>(custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress);
+
+    delete_rw_object(vehicle);
+    set_model_index(vehicle, static_cast<std::uint32_t>(native_model_slot));
+    std::memcpy(vehicle_flags_address, &saved_vehicle_flags, sizeof(saved_vehicle_flags));
+
+    EntityProbeLayout after {};
+    std::memcpy(&after, vehicle, sizeof(after));
+    if (after.model_index == static_cast<std::uint16_t>(native_model_slot)
+        && restore_vehicle_appearance())
+    {
+        return 1;
+    }
+
+    // A custom DFF may not contain the component frames needed by one of the
+    // vehicle's upgrades. Restore the stock model, upgrades, and remap together.
+    delete_rw_object(vehicle);
+    set_model_index(vehicle, static_cast<std::uint32_t>(expected_base_model_id));
+    std::memcpy(vehicle_flags_address, &saved_vehicle_flags, sizeof(saved_vehicle_flags));
+    std::memcpy(&after, vehicle, sizeof(after));
+    if (after.model_index != static_cast<std::uint16_t>(expected_base_model_id))
+    {
+        return -5; // The entity may still reference the custom model slot.
+    }
+    if (!restore_vehicle_appearance())
+    {
+        return -6; // Base model is restored, but one appearance component could not be restored.
+    }
+    return 0;
 }
 
 
