@@ -1845,9 +1845,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
 
     // CPools::GetVehicle consumes a CPool reference, not a raw slot index:
     // high bits contain the slot index and the low byte contains its generation.
-    const auto vehicle_pool_index = static_cast<std::uint32_t>(gta_vehicle_handle) >> 8u;
+    const auto vehicle_pool_index =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolIndexFromReference(gta_vehicle_handle);
     const auto vehicle_pool_generation =
-        static_cast<std::uint8_t>(static_cast<std::uint32_t>(gta_vehicle_handle) & 0xFFu);
+        custom_vehicle::gta_sa::vehicle::vehiclePoolStateFromReference(gta_vehicle_handle);
     if (vehicle_pool_index >= vehicle_pool.capacity)
     {
         return 0;
@@ -1946,9 +1947,10 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
 
     // CPools::GetVehicle consumes a CPool reference, not a raw slot index:
     // high bits contain the slot index and the low byte contains its generation.
-    const auto vehicle_pool_index = static_cast<std::uint32_t>(gta_vehicle_handle) >> 8u;
+    const auto vehicle_pool_index =
+        custom_vehicle::gta_sa::vehicle::vehiclePoolIndexFromReference(gta_vehicle_handle);
     const auto vehicle_pool_generation =
-        static_cast<std::uint8_t>(static_cast<std::uint32_t>(gta_vehicle_handle) & 0xFFu);
+        custom_vehicle::gta_sa::vehicle::vehiclePoolStateFromReference(gta_vehicle_handle);
     if (vehicle_pool_index >= vehicle_pool.capacity)
     {
         return 0;
