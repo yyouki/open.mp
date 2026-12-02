@@ -2910,7 +2910,13 @@ unsafe extern "system" fn native_game_tick_callback(
                     .unwrap_or_else(|error| error.into_inner())
                     .retain(|bound| bound.vehicle_id != request.vehicle_id);
             }
-            if swap_status == 0 || swap_status == -4 || swap_status == -3 || swap_status == -2 {
+            if swap_status == 0
+                || swap_status == -1
+                || swap_status == -2
+                || swap_status == -3
+                || swap_status == -4
+                || swap_status == -6
+            {
                 let mut discarded = CustomVehicleStreamInVehicleV1::default();
                 let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
             }
