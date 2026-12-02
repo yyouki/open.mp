@@ -81,12 +81,21 @@ std::int32_t testRpcHandler(
     std::size_t replacement_capacity,
     std::size_t* replacement_size)
 {
-    if (replacement_size == nullptr || (payload == nullptr && payload_size != 0u))
+    if (replacement_size == nullptr)
     {
         return CUSTOM_VEHICLE_ANDROID_RPC_REJECT;
     }
-
     *replacement_size = 0u;
+
+    if (payload == nullptr && payload_size != 0u)
+    {
+        return CUSTOM_VEHICLE_ANDROID_RPC_REJECT;
+    }
+    if (payload_size > CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES
+        || replacement_capacity > CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES)
+    {
+        return CUSTOM_VEHICLE_ANDROID_RPC_REJECT;
+    }
     if (rpc_id != 164u)
     {
         return CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH;
@@ -173,11 +182,28 @@ int main()
         return 16;
     }
 
-    if (testRpcHandler(nullptr, 164u, nullptr, sizeof(rpc_payload),
-            replacement, sizeof(replacement), &replacement_size)
-        != CUSTOM_VEHICLE_ANDROID_RPC_REJECT)
+    if (testRpcHandler(nullptr, 164u, rpc_payload, sizeof(rpc_payload),
+            replacement, CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE - 1u, &replacement_size)
+        != CUSTOM_VEHICLE_ANDROID_RPC_REJECT
+        || replacement_size != 0u)
     {
         return 17;
+    }
+
+    if (testRpcHandler(nullptr, 164u, rpc_payload, sizeof(rpc_payload) - 1u,
+            replacement, sizeof(replacement), &replacement_size)
+        != CUSTOM_VEHICLE_ANDROID_RPC_REJECT
+        || replacement_size != 0u)
+    {
+        return 18;
+    }
+
+    if (testRpcHandler(nullptr, 164u, nullptr, sizeof(rpc_payload),
+            replacement, sizeof(replacement), &replacement_size)
+        != CUSTOM_VEHICLE_ANDROID_RPC_REJECT
+        || replacement_size != 0u)
+    {
+        return 19;
     }
 
     const auto valid = makeValidApi();
