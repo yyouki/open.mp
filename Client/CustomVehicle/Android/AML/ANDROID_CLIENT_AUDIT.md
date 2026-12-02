@@ -54,9 +54,13 @@ thread, binary layout, and callback ordering are safe.
 
 A narrow, versioned C host API is therefore defined in
 [`custom_vehicle_android_host_api.h`](include/custom_vehicle_android_host_api.h).
-ABI v2 specifies fixed-width fields, application/game identity, an exact
+ABI v3 specifies fixed-width fields, application/game identity, an exact
 64-character lowercase SHA-256 build identifier, callback drain barriers,
-and buffer-copy/borrowed-buffer lifetime rules. The AML bootstrap checks only
+and buffer-copy/borrowed-buffer lifetime rules. RPC callbacks can pass through,
+consume, replace, or reject packets. For RPC 164 the host must provide a
+63-byte replacement buffer so the shared adapter can rewrite a custom model
+ID to its compatible base vehicle ID. The host must validate the replacement
+length before forwarding the bytes to the stock handler. The AML bootstrap checks only
 for the explicit `custom_vehicle_android_get_host_api` export in an already
 loaded `libsamp.so` and validates the returned structure. It does not search
 for C++ internals or load an unknown host library.
@@ -84,10 +88,11 @@ game profiles.
 
 ## Required next implementation steps
 
-1. Add the ABI v2 export to a concrete SAMP-Mobile host build, with explicit
+1. Add the ABI v3 export to a concrete SAMP-Mobile host build, with explicit
    default symbol visibility and a stable host-context lifetime.
 2. Implement RPC dispatch and outgoing RPC enqueueing at the client's existing
-   RakNet boundary without disrupting stock RPC handlers.
+   RakNet boundary; support safe replacement of the RPC 164 payload before
+   calling the stock handler, without disrupting unrelated stock RPCs.
 3. Implement a game-thread callback that has a documented unregister/drain
    guarantee and owns vehicle/model mutation.
 4. Record SHA-256 fingerprints of the actual supported APK-native libraries
