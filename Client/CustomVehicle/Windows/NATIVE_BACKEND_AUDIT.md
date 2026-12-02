@@ -565,11 +565,19 @@ invalidates the generation, drains queued buffers, and retires each known model
 on later verified game-thread ticks. Shutdown is refused while lifecycle,
 DFF-buffer, TXD, or cleanup ownership remains.
 
-This is now an integrated model-resource loading pipeline, but it still does
-**not** replace a spawned vehicle's model index or bind streaming SA-MP vehicle
-IDs to custom model slots. The renderer and collision paths also remain
-unverified inside a running GTA process; protocol download completion must not
-be treated as proof of native clump attachment.
+The Windows stream-in consumer now connects the active model lifecycle to live
+vehicle replacement. It resolves the SA-MP vehicle ID to a generation-tagged
+GTA vehicle reference, verifies that the entity still uses the expected stock
+base model, runs the read-only dispatch preflight, and then invokes the separate
+class-specific native setter. The helper preserves installed upgrades, remap
+state, and vehicle flags, attempts rollback to the stock model on failure, and
+keeps the exact vehicle-model binding until stream-out cleanup confirms that
+the entity no longer references the custom native slot.
+
+This is an integrated model-resource and vehicle-swap path for the pinned GTA
+SA 1.0 US Windows x86 profile. The renderer, collision, and rollback behaviour
+remain unverified inside a running GTA process; protocol download completion
+must not be treated as proof of native clump attachment.
 
 
 
