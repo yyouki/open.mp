@@ -2640,7 +2640,6 @@ unsafe extern "system" fn native_game_tick_callback(
         // newly spawned entity has the rewritten stock base model.
         let backend = context.vehicle_model_backend.load(Ordering::Acquire);
         let mut blocked_vehicle_id = None;
-        let mut processed_vehicle_removal = false;
         {
             let mut removals = context
                 .pending_vehicle_removals
@@ -2662,7 +2661,6 @@ unsafe extern "system" fn native_game_tick_callback(
                 } == 1;
                 if !found {
                     removals.pop_front();
-                    processed_vehicle_removal = true;
                     break;
                 }
 
@@ -2675,8 +2673,7 @@ unsafe extern "system" fn native_game_tick_callback(
                             )
                         };
                         removals.pop_front();
-                        processed_vehicle_removal = true;
-                    }
+                        }
                     Err(_) => {
                         blocked_vehicle_id = Some(vehicle_id);
                         break;
@@ -2694,8 +2691,7 @@ unsafe extern "system" fn native_game_tick_callback(
                                 )
                             };
                             removals.pop_front();
-                            processed_vehicle_removal = true;
-                            break;
+                                    break;
                         }
 
                         let mut current_model_id = -1;
@@ -2721,8 +2717,7 @@ unsafe extern "system" fn native_game_tick_callback(
                             )
                         };
                         removals.pop_front();
-                        processed_vehicle_removal = true;
-                    }
+                        }
                 }
             }
         }
