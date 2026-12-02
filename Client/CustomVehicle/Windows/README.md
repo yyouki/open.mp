@@ -111,9 +111,10 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   `CustomVehicleWindows_PendingVehicleIdOnGameThread`,
   `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`,
   `CustomVehicleWindows_PendingVehicleModelIdOnGameThread`, and the read-only
-  dispatch preflight status/vtable/setter/deleter/type/family getters. A
-  successful preflight is not a vehicle swap: this code does not call either
-  method yet.
+  dispatch preflight status/vtable/setter/deleter/type/family getters. The
+  preflight itself never mutates an entity; the integrated game-thread consumer
+  invokes the separate native setter only after model activation and all live
+  handle, vtable, ownership, and vehicle-type checks succeed.
 - Unregisters the game-thread callback with `unregister_and_wait` before releasing
   its callback context, queue, or workers. A failed drain keeps those dependencies
   alive for a later shutdown retry.
