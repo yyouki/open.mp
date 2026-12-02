@@ -350,7 +350,6 @@ the exact GTA vehicle vtable whitelist. The dispatch table maps:
 
 | GTA vehicle class/vtable family | `SetModelIndex` entry |
 | --- | ---: |
-| `CVehicle` | `0x006D6A40` |
 | `CAutomobile`, `CPlane`, `CHeli`, `CMonsterTruck`, `CQuadBike`, `CTrailer` | `0x006A6590` |
 | `CBike`, `CBmx` | `0x006B8970` |
 | `CBoat` | `0x006F1140` |
