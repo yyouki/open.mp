@@ -39,8 +39,8 @@ def inspect_elf(data: bytes, abi: str) -> dict[str, Any]:
         "issues": [],
     }
 
-    if len(data) < 20 or data[:4] != b"\x7fELF":
-        result["issues"].append("not a valid ELF header or header is truncated")
+    if len(data) < 16 or data[:4] != b"\x7fELF":
+        result["issues"].append("not a valid ELF identification or it is truncated")
         return result
 
     elf_class = data[4]
@@ -52,7 +52,21 @@ def inspect_elf(data: bytes, abi: str) -> dict[str, Any]:
         result["issues"].append(f"unsupported ELF data encoding: {encoding}")
         return result
 
+    minimum_header_size = 52 if elf_class == 1 else 64
+    if len(data) < minimum_header_size:
+        result["issues"].append(
+            f"truncated ELF header: expected at least {minimum_header_size} bytes"
+        )
+        return result
+    if data[6] != 1:
+        result["issues"].append(f"unsupported ELF identification version: {data[6]}")
+        return result
+
     byte_order = "little" if encoding == 1 else "big"
+    elf_version = int.from_bytes(data[20:24], byteorder=byte_order)
+    if elf_version != 1:
+        result["issues"].append(f"unsupported ELF header version: {elf_version}")
+        return result
     machine = int.from_bytes(data[18:20], byteorder=byte_order)
     expected = ABI_LAYOUTS.get(abi)
 
@@ -99,15 +113,25 @@ def find_packaged_libraries(apk_path: Path) -> list[dict[str, Any]]:
             if library_name not in LIBRARY_NAMES:
                 continue
 
-            data = archive.read(info)  # Also verifies the ZIP member CRC.
-            elf = inspect_elf(data, abi)
+            digest = hashlib.sha256()
+            header = b""
+            file_size = 0
+            # Stream large native libraries so the auditor has bounded memory use.
+            with archive.open(info, "r") as native_library:
+                while chunk := native_library.read(1024 * 1024):
+                    if not header:
+                        header = chunk[:64]
+                    digest.update(chunk)
+                    file_size += len(chunk)
+
+            elf = inspect_elf(header, abi)
             records.append({
                 "apk": str(apk_path),
                 "archive_path": info.filename,
                 "abi": abi,
                 "library": library_name,
-                "file_size": len(data),
-                "sha256": hashlib.sha256(data).hexdigest(),
+                "file_size": file_size,
+                "sha256": digest.hexdigest(),
                 **elf,
             })
 
