@@ -14,6 +14,7 @@ inline constexpr std::uintptr_t VehicleGetRemapIndexAddress = 0x006D0B70u;
 inline constexpr std::uintptr_t VehicleSetRemapAddress = 0x006D0C00u;
 inline constexpr std::uintptr_t VehicleAddUpgradeAddress = 0x006E3290u;
 inline constexpr std::size_t VehicleUpgradesOffset = 0x043Au;
+inline constexpr std::size_t VehicleFlagsOffset = 0x042Cu;
 inline constexpr std::size_t VehicleUpgradeCount = 15u;
 
 
