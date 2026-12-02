@@ -751,7 +751,8 @@ prove rollback leaves the original base vehicle usable. It must also bind the
 SA-MP vehicle-pool ID to the active custom model through the existing
 generation-tagged `VehicleModelBinding` lease before the custom model can
 retire, and release only that exact token after vehicle teardown is confirmed.
-The shared-core binding APIs exist; the Windows adapter does not yet call them.
+The Windows game-thread adapter now uses the shared-core binding APIs to retain
+the exact generation token until native vehicle teardown is confirmed.
 
 Pinned sources for the vtable and method addresses:
 [GTA-reversed CPlaceable](https://github.com/gta-reversed/gta-reversed/blob/7beed6d04dc4a113dcce06e096c1d432882896de/source/game_sa/Entity/Placeable.h),
