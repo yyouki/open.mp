@@ -72,7 +72,8 @@ custom_vehicle_android_host_api makeValidApi()
     api.struct_size = static_cast<std::uint32_t>(sizeof(api));
     api.abi_version = CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION;
     api.capabilities = CUSTOM_VEHICLE_ANDROID_HOST_REQUIRED_CAPABILITIES;
-    api.host_context = &api;
+    static int host_context_token = 0;
+    api.host_context = &host_context_token;
     api.identity.struct_size =
         static_cast<std::uint32_t>(sizeof(custom_vehicle_android_client_identity));
     api.identity.pointer_size = static_cast<std::uint32_t>(sizeof(void*));
