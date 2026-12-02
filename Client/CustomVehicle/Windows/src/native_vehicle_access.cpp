@@ -1809,7 +1809,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_read_vehicle_model_id(
     std::int32_t gta_vehicle_handle,
     std::int32_t* output_model_id) noexcept
 {
-    if (output_model_id == nullptr || gta_vehicle_handle <= 0)
+    if (output_model_id == nullptr || gta_vehicle_handle < 0)
     {
         return -1;
     }
@@ -1879,7 +1879,7 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
     std::int32_t custom_model_id,
     std::int32_t native_model_slot) noexcept
 {
-    if (gta_vehicle_handle <= 0
+    if (gta_vehicle_handle < 0
         || expected_base_model_id < 400
         || expected_base_model_id > 611
         || custom_model_id < FirstCustomVehicleModelId
