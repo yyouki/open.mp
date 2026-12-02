@@ -1,7 +1,7 @@
 # Android AML bootstrap
 
 This directory builds an Android Mod Loader (AML) plugin. It is separate from
-the portable JNI multiplayer bridge in `Client/CustomVehicle/Android`.
+the portable JNI multiplayer bridge in \`Client/CustomVehicle/Android\`.
 
 ## Supported AML build profiles
 
@@ -9,29 +9,29 @@ The pinned AML Plugin SDK documents these GTA: San Andreas targets:
 
 | AML ABI | PSDK game target |
 | --- | --- |
-| `armeabi-v7a` (`AML32`) | GTA: SA v2.00 |
-| `arm64-v8a` (`AML64`) | GTA: SA v2.10 (64-bit) |
+| \`armeabi-v7a\` (\`AML32\`) | GTA: SA v2.00 |
+| \`arm64-v8a\` (\`AML64\`) | GTA: SA v2.10 (64-bit) |
 
-The SAMP-Mobile source audit separately covers its `GTA-2.10` branch
-(ARM32/ARM64) and `GTA-2.11` branch (ARM64 only). These are multiplayer-client
+The SAMP-Mobile source audit separately covers its \`GTA-2.10\` branch
+(ARM32/ARM64) and \`GTA-2.11\` branch (ARM64 only). These are multiplayer-client
 branch labels, not proof of compatibility with the PSDK game profiles. In
 particular, no AML runtime compatibility claim is made for SAMP-Mobile
 GTA-2.11. See [ANDROID_CLIENT_AUDIT.md](ANDROID_CLIENT_AUDIT.md).
 
-The AML build intentionally excludes Android `x86` and `x86_64`: those ABIs
+The AML build intentionally excludes Android \`x86\` and \`x86_64\`: those ABIs
 are useful for the portable JNI bridge, but are not AML game profiles
 documented by the pinned plugin SDK. A successful compile is not evidence
 that an unrelated game build or multiplayer client is compatible.
 
 ## Versioned multiplayer-host ABI v2
 
-`include/custom_vehicle_android_host_api.h` defines a C-compatible host
+\`include/custom_vehicle_android_host_api.h\` defines a C-compatible host
 interface at ABI version 2. It covers extension RPC registration, outgoing
 RPC enqueueing, worker-thread asset downloads, a game-thread callback, and
 explicit client/game identity.
 
 The identity includes the application ID, client version, pointer size,
-`libGTASA.so` library name, and a 64-character lowercase SHA-256 build
+\`libGTASA.so\` library name, and a 64-character lowercase SHA-256 build
 fingerprint. The host API uses fixed-width integers, opaque registration
 handles, caller-sized structures, and documented buffer lifetimes. The host
 must copy outgoing RPC payloads and download URLs before returning. Download
@@ -45,24 +45,55 @@ rejected.
 
 ## Current behavior: diagnostics-only host probe
 
-The AML plugin checks that AML reports `libGTASA.so` as loaded. It then uses
-`RTLD_NOLOAD` to inspect an already-loaded `libsamp.so`; it does not load a
+The AML plugin checks that AML reports \`libGTASA.so\` as loaded. It then uses
+\`RTLD_NOLOAD\` to inspect an already-loaded \`libsamp.so\`; it does not load a
 multiplayer host by itself. It resolves only the explicit C symbol
-`custom_vehicle_android_get_host_api` from that library and validates the
+\`custom_vehicle_android_get_host_api\` from that library and validates the
 returned ABI version, structure size, required capability bits, function
 pointers, application ID, pointer size, game-library name, and SHA-256 string
 format.
 
-The probe does **not** search unrelated libraries through `RTLD_DEFAULT`.
+The probe does **not** search unrelated libraries through \`RTLD_DEFAULT\`.
 It does not register RPC handlers or a game-thread callback. Even a
 structurally valid ABI is not enough to enable native work: no exact Android
-`libGTASA.so` fingerprint has been allowlisted. The plugin performs no game
+\`libGTASA.so\` fingerprint has been allowlisted. The plugin performs no game
 hooks, no native model registration, no game-memory reads/writes, and no
 vehicle mutation.
 
 The two audited SAMP-Mobile branches do not currently export this host API.
 Until a concrete client implements ABI v2 and its exact installed APK/library
 fingerprints are verified, the AML plugin remains diagnostics-only.
+
+## APK fingerprint auditor
+
+\`tools/audit_android_apk.py\` reads APK and split-APK files directly as ZIP
+archives. It reports SHA-256 hashes and file sizes for packaged
+\`libGTASA.so\` and \`libsamp.so\`, and checks that each ELF class, machine type,
+and endianness match its declared Android ABI directory. It also detects
+conflicting copies of the same library across supplied split APKs.
+
+Run it from the repository root, passing every APK that forms one installed
+client package:
+
+\`\`\`sh
+python3 Client/CustomVehicle/Android/AML/tools/audit_android_apk.py \\
+  path/to/base.apk \\
+  path/to/split_config.arm64_v8a.apk \\
+  > android-apk-audit.json
+\`\`\`
+
+The report is local evidence for later review. It does not extract, execute,
+or modify APK contents, and it does not read the application ID from
+\`AndroidManifest.xml\`. Record the package/application ID and client version
+separately from trusted package metadata or the client source. A matching ELF
+ABI and a SHA-256 hash do not prove that native offsets, object layouts,
+RenderWare behavior, or multiplayer integration are compatible. Do not add a
+hash to the runtime allowlist solely because the audit command succeeds.
+Do not commit or upload proprietary APK files to this repository.
+
+CI runs the synthetic APK/ELF unit tests and the host ABI tests before building
+the AML plugin. The fixtures are generated in temporary directories; CI does
+not need real game APKs.
 
 ## Build locally
 
@@ -72,44 +103,44 @@ is repeatable.
 
 Set the following environment variables to the roots of the two source trees:
 
-- `AML_ROOT`: checkout of `RusJJ/AndroidModLoader` (contains
-  `mod/amlmod.h`);
-- `AML_PSDK_ROOT`: checkout of `AndroidModLoader/aml-psdk` (contains
-  `aml-psdk/game_sa/plugin.h`).
+- \`AML_ROOT\`: checkout of \`RusJJ/AndroidModLoader\` (contains
+  \`mod/amlmod.h\`);
+- \`AML_PSDK_ROOT\`: checkout of \`AndroidModLoader/aml-psdk\` (contains
+  \`aml-psdk/game_sa/plugin.h\`).
 
 From the repository root, build one supported ABI at a time:
 
-```sh
-"$ANDROID_NDK_HOME/ndk-build" \
-  NDK_PROJECT_PATH="$PWD/Client/CustomVehicle/Android/AML" \
-  APP_BUILD_SCRIPT="$PWD/Client/CustomVehicle/Android/AML/Android.mk" \
-  NDK_APPLICATION_MK="$PWD/Client/CustomVehicle/Android/AML/Application.mk" \
-  AML_ROOT="$AML_ROOT" \
-  AML_PSDK_ROOT="$AML_PSDK_ROOT" \
-  APP_ABI=arm64-v8a \
-  APP_PLATFORM=android-24 \
-  NDK_LIBS_OUT="$PWD/dist/aml-libs" \
+\`\`\`sh
+$ANDROID_NDK_HOMEZZ/ndk-build" \\
+  NDK_PROJECT_PATH="$PWDZZ/Client/CustomVehicle/Android/AML" \\
+  APP_BUILD_SCRIPT="$PWDZZ/Client/CustomVehicle/Android/AML/Android.mk" \\
+  NDK_APPLICATION_MK="$PWDZZ/Client/CustomVehicle/Android/AML/Application.mk" \\
+  AML_ROOT="$AML_ROOTZZ" \\
+  AML_PSDK_ROOT="$AML_PSDK_ROOTZZ" \\
+  APP_ABI=arm64-v8a \\
+  APP_PLATFORM=android-24 \\
+  NDK_LIBS_OUT="$PWDZZ/dist/aml-libs" \\
   -j2
-```
+\`\`\`
 
 The output is
-`dist/aml-libs/arm64-v8a/libcustom_vehicle_aml.so`. Use
-`APP_ABI=armeabi-v7a` for the 32-bit target.
+\`dist/aml-libs/arm64-v8a/libcustom_vehicle_aml.so\`. Use
+\`APP_ABI=armeabi-v7a\` for the 32-bit target.
 
-CI first compiles and executes
-`tests/host_api_probe_check.cpp` with the host C++ compiler. It covers valid
-ABI v2 structures and fail-closed cases including unsupported versions,
-missing capabilities or function pointers, wrong application/library
-identity, pointer-size mismatches, and malformed SHA-256 values. These
-host-run tests use a synthetic API table only; they do not open a multiplayer
-library or invoke any host callback. The Android NDK matrix then builds the
-plugin for AML32 and AML64.
+CI compiles and executes the Python APK fingerprint auditor tests and
+\`tests/host_api_probe_check.cpp\`. The latter covers valid ABI v2 structures
+and fail-closed cases including unsupported versions, missing capabilities
+or function pointers, wrong application/library identity, pointer-size
+mismatches, and malformed SHA-256 values. These host-run tests use synthetic
+APK/ELF fixtures and a synthetic API table only; they do not open a
+multiplayer library or invoke any host callback. The Android NDK matrix then
+builds the plugin for AML32 and AML64.
 
 ## Next required milestones
 
 The next host-side work belongs in a concrete SAMP-Mobile source build:
 
-1. Export ABI v2 from `libsamp.so` with explicit default visibility and a
+1. Export ABI v2 from \`libsamp.so\` with explicit default visibility and a
    stable host-context lifetime.
 2. Implement RPC dispatch and outgoing RPC queueing at the existing RakNet
    boundary without replacing stock handlers.
