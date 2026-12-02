@@ -229,9 +229,10 @@ The shared core now also contains `VehicleModelSlotRegistry` and a stable C ABI
 for it in `Shared/include/custom_vehicle/bridge.h`. The registry maps a server
 model ID to a vacant internal GTA model-info slot, tracks live-vehicle leases,
 and delays slot reuse until the model is retired, all vehicles release it, and
-the native slot is empty. It does not allocate or populate model-info objects,
-load RenderWare assets, or hook the game; a future Windows game-thread backend
-must provide the vacancy callback and perform those native operations. The
+the native slot is empty. It does not itself allocate or populate model-info objects, load RenderWare
+assets, or hook the game. The Windows x86 game-thread backend supplies the
+vacancy callback and performs those native operations under the pinned
+executable-profile gate. The
 callback executes while the registry lock is held and must not re-enter the
 registry. It must inspect the game model table only from a verified safe thread.
 
@@ -604,13 +605,15 @@ is insufficient:
   current RpAtomic/RpClump, releases the model-info reference, removes the
   streaming-entity link, and destroys entity effects.
 
-Accordingly, a future swap must identify the actual GTA vehicle subclass and
-use its verified class-specific path. A raw write to `m_nModelIndex`, or a
-generic `CEntity::SetModelIndex` call, does not establish a correctly
-initialized automobile/bike/boat. Removing the old RW object also removes
-vehicle upgrades, so the adapter must preserve and reapply tuning, paintjob,
-colours, damage, and any vehicle-specific state after a successful replacement.
-A failed swap must leave the original base vehicle usable or restore it fully.
+Accordingly, the integrated helper identifies the actual GTA vehicle subclass
+and uses its verified class-specific `SetModelIndex` entry. It never writes
+`m_nModelIndex` directly or calls the generic `CEntity::SetModelIndex` on a
+vehicle. Removing the old RW object also removes upgrades and remap state; the
+helper snapshots and restores the installed upgrade model IDs, remap index,
+and vehicle flag word. If the custom clump cannot accept one of the installed
+upgrades, it attempts to rebuild the original base vehicle and restore those
+states. Runtime testing is still required to verify damage, paintjob, colours,
+and every vehicle-specific field.
 
 Pinned reference sources:
 [GTA reversed CVehicle](https://github.com/gta-reversed/gta-reversed/blob/85bce0be4bd3229eb5ef445d3a7ac2e611a994f4/source/game_sa/Entity/Vehicle/Vehicle.cpp),
@@ -643,17 +646,18 @@ to assigning a generic RenderWare clump pointer. The paired
 
 The initial `CVehicleStructure` pool is allocated with a capacity of 50 in
 `CVehicleModelInfo::SetupCommonData`. Every loaded vehicle clump uses a pool
-entry until its RW object is deleted. The backend must therefore coordinate
-stream-in/stream-out and resource release; it must not register an unlimited
-number of permanently loaded vehicle clumps. The capacity is recorded in the
-layout header as an initial GTA pool setting, not a universal limit for every
-possible future backend.
+entry until its RW object is deleted. The backend therefore coordinates stream-in/stream-out and resource release
+through generation-safe vehicle leases and deferred RPC 165 cleanup; it does
+not permit model retirement while an entity still references the custom slot.
+The capacity is recorded in the layout header as an initial GTA pool setting,
+not a universal limit for every possible future backend.
 
 The pinned SA-MP 0.3.DL custom-model extension sample
 [custommodels.cpp](https://github.com/1therealcloud/samp/blob/5dc7813555e0dd69e526511c56f20eee3f58eca6/source/game/custommodels.cpp)
 contains Ped and Object model-info registration paths, but no equivalent
-vehicle registration function. Vehicle registration must be implemented
-separately.
+vehicle registration function. This project implements a separate guarded
+vehicle-model registration path for the exact GTA SA 1.0 US x86 executable;
+the sample does not establish support for other clients or architectures.
 
 The remaining implementation work is controlled runtime validation of the
 native loader, model swap, collision-bearing and collision-free DFFs, upgrade
