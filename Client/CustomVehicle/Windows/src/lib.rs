@@ -3503,8 +3503,8 @@ fn vehicle_swap_preflight_allows_binding(
     current_model_id: i32,
     native_model_slot: i32,
 ) -> bool {
-    preflight_status == 1
-        || (native_model_slot >= 612 && current_model_id == native_model_slot)
+    native_model_slot >= 612
+        && (preflight_status == 1 || current_model_id == native_model_slot)
 }
 
 fn queue_vehicle_removal(queue: &mut VecDeque<u16>, vehicle_id: u16) -> bool {
