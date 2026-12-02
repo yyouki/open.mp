@@ -141,6 +141,12 @@ static_assert(resolveSetModelIndexFunction(BmxVtableAddress) == BikeSetModelInde
 static_assert(resolveSetModelIndexFunction(BoatVtableAddress) == BoatSetModelIndexAddress);
 static_assert(resolveSetModelIndexFunction(TrainVtableAddress) == TrainSetModelIndexAddress);
 static_assert(resolveSetModelIndexFunction(0x12345678u) == 0u);
+static_assert(VehicleDeleteRwObjectAddress == 0x006D6410u);
+static_assert(VehicleGetRemapIndexAddress == 0x006D0B70u);
+static_assert(VehicleSetRemapAddress == 0x006D0C00u);
+static_assert(VehicleAddUpgradeAddress == 0x006E3290u);
+static_assert(VehicleUpgradesOffset == 0x043Au);
+static_assert(VehicleUpgradeCount == 15u);
 } // namespace
 
 void custom_vehicle_native_vehicle_layout_compile_check() {}
