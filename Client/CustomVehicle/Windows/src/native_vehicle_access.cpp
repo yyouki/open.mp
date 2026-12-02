@@ -505,7 +505,13 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::BoatSetModelIndexAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::TrainSetModelIndexAddress);
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::TrainSetModelIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleGetRemapIndexAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleSetRemapAddress)
+        && isExecutableImageFunction(
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleAddUpgradeAddress);
 }
 
 bool readValidatedTxdPool(TxdPoolLayout& output) noexcept
@@ -1962,25 +1968,112 @@ extern "C" std::int32_t custom_vehicle_windows_native_set_vehicle_model_index(
 
     using DeleteRwObjectFunction = void (__thiscall*)(void*);
     using SetModelIndexFunction = void (__thiscall*)(void*, std::uint32_t);
-    reinterpret_cast<DeleteRwObjectFunction>(custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)(vehicle);
-    reinterpret_cast<SetModelIndexFunction>(set_model_index_address)(
-        vehicle,
-        static_cast<std::uint32_t>(native_model_slot));
+    using GetRemapIndexFunction = std::int32_t (__thiscall*)(void*);
+    using SetRemapFunction = void (__thiscall*)(void*, std::int32_t);
+    using AddVehicleUpgradeFunction = void (__thiscall*)(void*, std::int32_t);
+
+    constexpr auto UpgradeBytes =
+        custom_vehicle::gta_sa::vehicle::VehicleUpgradeCount * sizeof(std::int16_t);
+    auto* upgrade_bytes = static_cast<std::uint8_t*>(vehicle)
+        + custom_vehicle::gta_sa::vehicle::VehicleUpgradesOffset;
+    if (!isCommittedReadableRange(upgrade_bytes, UpgradeBytes))
+    {
+        return -2;
+    }
+
+    std::array<std::int16_t, custom_vehicle::gta_sa::vehicle::VehicleUpgradeCount> saved_upgrades {};
+    std::memcpy(saved_upgrades.data(), upgrade_bytes, UpgradeBytes);
+    for (const auto upgrade_model_id : saved_upgrades)
+    {
+        if (upgrade_model_id < -1 || upgrade_model_id > LastVehicleModelInfoSlot)
+        {
+            return -3;
+        }
+    }
+
+    const auto get_remap_index =
+        reinterpret_cast<GetRemapIndexFunction>(custom_vehicle::gta_sa::vehicle::VehicleGetRemapIndexAddress);
+    const auto set_remap =
+        reinterpret_cast<SetRemapFunction>(custom_vehicle::gta_sa::vehicle::VehicleSetRemapAddress);
+    const auto add_vehicle_upgrade =
+        reinterpret_cast<AddVehicleUpgradeFunction>(custom_vehicle::gta_sa::vehicle::VehicleAddUpgradeAddress);
+    const auto saved_remap_index = get_remap_index(vehicle);
+    if (saved_remap_index < -1 || saved_remap_index >= 4)
+    {
+        return -3;
+    }
+
+    const auto restore_vehicle_appearance = [&]() noexcept {
+        std::array<std::int16_t, custom_vehicle::gta_sa::vehicle::VehicleUpgradeCount> current_upgrades {};
+        std::memcpy(current_upgrades.data(), upgrade_bytes, UpgradeBytes);
+        for (const auto upgrade_model_id : saved_upgrades)
+        {
+            if (upgrade_model_id == -1)
+            {
+                continue;
+            }
+            const auto found = std::find(
+                current_upgrades.begin(),
+                current_upgrades.end(),
+                upgrade_model_id);
+            if (found == current_upgrades.end())
+            {
+                add_vehicle_upgrade(vehicle, upgrade_model_id);
+                std::memcpy(current_upgrades.data(), upgrade_bytes, UpgradeBytes);
+            }
+        }
+
+        if (saved_remap_index >= 0)
+        {
+            set_remap(vehicle, saved_remap_index);
+        }
+
+        std::memcpy(current_upgrades.data(), upgrade_bytes, UpgradeBytes);
+        for (const auto upgrade_model_id : saved_upgrades)
+        {
+            if (upgrade_model_id == -1)
+            {
+                continue;
+            }
+            if (std::find(
+                    current_upgrades.begin(),
+                    current_upgrades.end(),
+                    upgrade_model_id) == current_upgrades.end())
+            {
+                return false;
+            }
+        }
+        return saved_remap_index == -1
+            || get_remap_index(vehicle) == saved_remap_index;
+    };
+
+    const auto set_model_index =
+        reinterpret_cast<SetModelIndexFunction>(set_model_index_address);
+    const auto delete_rw_object =
+        reinterpret_cast<DeleteRwObjectFunction>(custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress);
+
+    delete_rw_object(vehicle);
+    set_model_index(vehicle, static_cast<std::uint32_t>(native_model_slot));
 
     EntityProbeLayout after {};
     std::memcpy(&after, vehicle, sizeof(after));
-    if (after.model_index == static_cast<std::uint16_t>(native_model_slot))
+    if (after.model_index == static_cast<std::uint16_t>(native_model_slot)
+        && restore_vehicle_appearance())
     {
         return 1;
     }
 
-    // Restore the known stock base model if native creation did not publish the
-    // requested model index. The binding lease is released by the Rust caller.
-    reinterpret_cast<SetModelIndexFunction>(set_model_index_address)(
-        vehicle,
-        static_cast<std::uint32_t>(expected_base_model_id));
+    // A custom DFF may not contain the component frames needed by one of the
+    // vehicle's upgrades. Restore the stock model, upgrades, and remap together.
+    delete_rw_object(vehicle);
+    set_model_index(vehicle, static_cast<std::uint32_t>(expected_base_model_id));
     std::memcpy(&after, vehicle, sizeof(after));
-    return after.model_index == static_cast<std::uint16_t>(expected_base_model_id) ? 0 : -5;
+    if (after.model_index != static_cast<std::uint16_t>(expected_base_model_id)
+        || !restore_vehicle_appearance())
+    {
+        return -5;
+    }
+    return 0;
 }
 
 
