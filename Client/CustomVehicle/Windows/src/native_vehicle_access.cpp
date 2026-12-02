@@ -495,7 +495,7 @@ bool hasExpectedGtaExecutableImageLayout() noexcept
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, VehicleModelInfoDeleteRwObjectAddress)
         && isExecutableImageFunction(
-            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)
+            *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleDeleteRwObjectAddress)
         && isExecutableImageFunction(
             *nt_headers, first_section, section_count, custom_vehicle::gta_sa::vehicle::VehicleSetModelIndexAddress)
         && isExecutableImageFunction(
