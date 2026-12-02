@@ -83,7 +83,8 @@ The upstream MIT license is included in `LICENSES/samp-client-sdk-MIT.txt`.
   `CVehicle`, `CAutomobile` and its known derived vtables, `CBike`/`CBmx`,
   `CBoat`, and `CTrain`; unknown or third-party vtables fail closed.
   Before replacing the RW object, it snapshots and restores the vehicle's
-  installed upgrades and remap. It never returns or stores a GTA pointer.
+  installed upgrades, remap index, and vehicle flag word. It never returns or
+  stores a GTA pointer.
 - Exposes `CustomVehicleWindows_PendingVehicleBaseExistsOnGameThread`,
   `CustomVehicleWindows_PendingVehicleIdOnGameThread`,
   `CustomVehicleWindows_PendingVehicleGtaHandleOnGameThread`, and
