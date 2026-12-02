@@ -1,66 +1,103 @@
 # Android multiplayer client integration audit
 
-**Status:** candidate identified; not a supported runtime target.  
-**Candidate source:** [kuzia15/SAMP-Mobile, `GTA-2.10` branch](https://github.com/kuzia15/SAMP-Mobile/tree/GTA-2.10)  
-**Reviewed source revision:** `c67c8bdfbc95840ec2d016c456a1a978bdef8fbf` (2026-09-21).
+**Status:** two source candidates inspected; neither is a verified runtime target.  
+**Candidate repository:** [kuzia15/SAMP-Mobile](https://github.com/kuzia15/SAMP-Mobile).
 
-This audit identifies one concrete Android multiplayer-client source tree to
-investigate for a first host-specific integration. It does not establish that
-the current AML bootstrap works as a custom vehicle plugin for this client.
+## Candidate matrix
 
-## Evidence from the inspected source
+| Candidate branch | Reviewed revision | Android application ID | App version in source | ABI declared by source |
+| --- | --- | --- | --- | --- |
+| [GTA-2.10](https://github.com/kuzia15/SAMP-Mobile/tree/GTA-2.10) | `c67c8bdfbc95840ec2d016c456a1a978bdef8fbf` (2026-09-21) | `com.samp.mobile` | `0.8.2.1` | `armeabi-v7a`, `arm64-v8a` |
+| [GTA-2.11](https://github.com/kuzia15/SAMP-Mobile/tree/GTA-2.11) | `0a805d4c3d1adbc0baccd02125901f9987cb1ab1` (2026-09-24) | `com.gta.game` | `1.0.0` | `arm64-v8a` only |
 
-- The Android application declares package `com.samp.mobile`, version
-  `0.8.2.1`, and ABI filters `armeabi-v7a` and `arm64-v8a` in
-  `app/build.gradle`.
-- `app/src/main/cpp/samp/CMakeLists.txt` builds a native shared target named
-  `samp`, selects a 32-bit or 64-bit compile profile through
-  `VER_x32`, and applies `-fvisibility=hidden`.
-- `CNetGame::CNetGame` in `app/src/main/cpp/samp/net/netgame.cpp` obtains a
-  `RakClientInterface` from `RakNetworkFactory::GetRakClientInterface()`,
-  then calls `RegisterRPCs` and `RegisterScriptRPCs`.
-- `RegisterRPCs` in `app/src/main/cpp/samp/net/netrpc.cpp` registers the
-  client-side handlers using `RegisterAsRemoteProcedureCall`. The same
-  file registers vehicle-related RPC handlers.
-- `CNetGame` exposes accessors for its RakClient and vehicle pool inside the
-  client source, but this review did not establish a stable, exported
-  third-party ABI for obtaining a live `CNetGame` instance from an AML module.
-- `app/src/main/cpp/samp/game/Models/VehicleModelInfo.cpp` contains the
-  vehicle clump attach and RenderWare object teardown paths. Those are part of
-  the client source implementation, not a documented external plugin API.
+The `GTA-2.11` value is the candidate repository branch/client label. It is
+not evidence that its installed `libGTASA.so` matches the AML Plugin SDK's
+documented GTA:SA v2.10 profile. The source APK and game-library binaries have
+not been fingerprinted.
 
-## Integration implications
+## Shared source observations
 
-The source confirms that this candidate contains both a RakNet client and
-vehicle-model lifecycle code in the same application. It does **not** provide
-a safe external hook contract by itself:
+Both branches contain a multiplayer RakNet client and in-process vehicle model
+code. In `CNetGame::CNetGame`, the client obtains a
+`RakClientInterface`, initializes player/vehicle pools, and registers RPC
+handlers. Its destructor disconnects, unregisters RPC handlers, destroys the
+RakClient interface, and tears down the pools. `RegisterRPCs` registers
+vehicle-related RPC callbacks through the client's internal RakNet object.
 
-1. The native client build applies hidden symbol visibility. An AML module
-   cannot assume that `RegisterRPCs`, `CNetGame`, or other C++ implementation
-   details are discoverable through `dlsym`.
-2. The address and lifetime of the live `CNetGame` / `RakClientInterface`
-   objects have not been established as a stable public interface.
-3. The client tick that owns vehicle/model mutation has not yet been wired to
-   the portable lifecycle controller.
-4. The application's actual installed APK and loaded `libGTASA.so` binaries
-   have not been fingerprinted. A branch name and source code are not a binary
-   compatibility guarantee.
-5. The game-thread, vehicle-pool, TXD pool, model-info, collision, and
-   RenderWare contracts must be verified separately for 32-bit and 64-bit
-   builds before any mutation is enabled.
+Both branches include `CVehicleModelInfo` setup/teardown code. The inspected
+`CVehicleModelInfo__SetClump` allocates a `CVehicleStructure`, attaches the
+clump, and runs vehicle hierarchy/render setup. Its matching teardown destroys
+the vehicle structure and delegates clump cleanup. This is internal client
+implementation code, not a public plugin interface.
 
-## Required next implementation step
+The 2.10 CMake target is C++20 and uses `-fvisibility=hidden`. The 2.11
+release target also hides symbols and adds stack-protector and 16 KB page-size
+link options; its debug visibility setting does not make the release ABI
+public. The 2.11 model-info header declares different 32-bit/64-bit object
+sizes, reinforcing that native layouts must be validated per actual binary.
 
-A maintainable integration should be made at the multiplayer-client source
-boundary: add a narrow, versioned host interface that exposes (a) incoming
-extension RPC dispatch, (b) outgoing RPC enqueueing, (c) worker-thread asset
-completion, and (d) one game-thread lifecycle callback. The AML module can
-then consume that interface after validating the client identity and ABI.
+## Host integration gap
 
-Until that host interface exists and is tested against the exact APK/library
-builds, keep this candidate in diagnostic-only mode. Do not guess addresses,
-scan for undocumented object pointers, or reuse Windows x86 layouts and
-addresses on Android.
+The inspected sources do not provide a stable, exported third-party C ABI for:
 
-No source from the candidate repository is copied into open.mp here, and no
-runtime test against that Android client has been performed.
+1. obtaining the live `CNetGame` / RakClient instance;
+2. observing and consuming extension RPCs without replacing existing handlers;
+3. enqueueing outgoing extension RPCs;
+4. completing downloaded assets on a worker thread and handing them to the
+   game thread; or
+5. registering a drained game-thread callback with a documented lifetime.
+
+Hidden C++ symbols mean an AML plugin must not assume it can find
+`RegisterRPCs`, `CNetGame`, or vehicle-pool objects through `dlsym`.
+Finding a function name or an address would not prove that its object lifetime,
+thread, binary layout, and callback ordering are safe.
+
+A narrow, versioned C host API is therefore defined in
+[`custom_vehicle_android_host_api.h`](include/custom_vehicle_android_host_api.h).
+ABI v2 specifies fixed-width fields, application/game identity, an exact
+64-character lowercase SHA-256 build identifier, callback drain barriers,
+and buffer-copy/borrowed-buffer lifetime rules. The AML bootstrap checks only
+for the explicit `custom_vehicle_android_get_host_api` export in an already
+loaded `libsamp.so` and validates the returned structure. It does not search
+for C++ internals or load an unknown host library.
+
+A valid ABI structure is not a supported game profile. No Android
+`libGTASA.so` SHA-256 allowlist is configured, and the candidate clients do
+not yet export this host API. Consequently the plugin logs diagnostics only:
+it does not register RPC or tick callbacks, hook the game, register models,
+read/write game structures, or change vehicles.
+
+## AML profile distinction
+
+The pinned AML Plugin SDK build in this repository documents these profiles:
+
+| AML profile | PSDK game target |
+| --- | --- |
+| `armeabi-v7a` / AML32 | GTA:SA v2.00 |
+| `arm64-v8a` / AML64 | GTA:SA v2.10 (64-bit) |
+
+These PSDK targets must not be inferred from the SAMP-Mobile branch names.
+In particular, the candidate's `GTA-2.11` branch is not currently declared
+as a supported PSDK target. The portable JNI bridge can cross-compile for
+Android x86/x86_64 as well, but that does not make those ABIs supported AML
+game profiles.
+
+## Required next implementation steps
+
+1. Add the ABI v2 export to a concrete SAMP-Mobile host build, with explicit
+   default symbol visibility and a stable host-context lifetime.
+2. Implement RPC dispatch and outgoing RPC enqueueing at the client's existing
+   RakNet boundary without disrupting stock RPC handlers.
+3. Implement a game-thread callback that has a documented unregister/drain
+   guarantee and owns vehicle/model mutation.
+4. Record SHA-256 fingerprints of the actual supported APK-native libraries
+   and allowlist exact application/version/ABI/game-build combinations.
+5. Independently audit the Android vehicle-model, TXD, collision, and RenderWare
+   layouts for each 32-bit/64-bit binary before enabling any native operation.
+
+Until these steps are complete, keep Android in diagnostics-only mode. Do not
+reuse Windows x86 addresses, model layouts, vtable assumptions, or collision
+ownership rules on Android.
+
+No source from SAMP-Mobile is copied into this repository, and no runtime test
+against either candidate has been performed.
