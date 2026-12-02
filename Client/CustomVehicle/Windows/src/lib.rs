@@ -2914,6 +2914,21 @@ unsafe extern "system" fn native_game_tick_callback(
             return;
         }
 
+        // Do not acquire a vehicle lease or invoke the mutating setter unless
+        // the current game-thread preflight passed. The native setter repeats
+        // this check independently so stale diagnostics can never authorize a swap.
+        if preflight_status != 1 {
+            let mut discarded = CustomVehicleStreamInVehicleV1::default();
+            let _ = unsafe { custom_vehicle_pending_vehicle_queue_pop(queue, &mut discarded) };
+            context
+                .pending_vehicle_count_on_game_thread
+                .store(
+                    unsafe { custom_vehicle_pending_vehicle_queue_size(queue) },
+                    Ordering::Release,
+                );
+            return;
+        }
+
         let mut binding = CustomVehicleVehicleModelBindingV1::default();
         let bind_status = unsafe {
             custom_vehicle_native_vehicle_model_backend_bind_vehicle(
