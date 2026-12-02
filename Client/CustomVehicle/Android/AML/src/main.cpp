@@ -7,7 +7,7 @@
 #include "custom_vehicle_android_host_api_probe.hpp"
 
 static_assert(
-    CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION == 2u,
+    CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION == 3u,
     "unexpected Android host ABI");
 static_assert(
     sizeof(custom_vehicle_android_host_api) >= sizeof(void*) * 8u,
