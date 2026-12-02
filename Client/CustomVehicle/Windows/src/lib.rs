@@ -2649,86 +2649,92 @@ unsafe extern "system" fn native_game_tick_callback(
         // newly spawned entity has the rewritten stock base model.
         let backend = context.vehicle_model_backend.load(Ordering::Acquire);
         let mut blocked_vehicle_id = None;
+        let mut released_vehicle_ids = Vec::new();
         {
             let mut removals = context
                 .pending_vehicle_removals
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            while let Some(vehicle_id) = removals.front().copied() {
+            if let Some(vehicle_id) = removals.front().copied() {
                 if backend.is_null() {
                     blocked_vehicle_id = Some(vehicle_id);
-                    break;
-                }
+                } else {
+                    let mut binding = CustomVehicleVehicleModelBindingV1::default();
+                    let found = unsafe {
+                        custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
+                            backend,
+                            vehicle_id,
+                            &mut binding,
+                        )
+                    } == 1;
 
-                let mut binding = CustomVehicleVehicleModelBindingV1::default();
-                let found = unsafe {
-                    custom_vehicle_native_vehicle_model_backend_find_vehicle_binding(
-                        backend,
-                        vehicle_id,
-                        &mut binding,
-                    )
-                } == 1;
-                if !found {
-                    removals.pop_front();
-                    break;
-                }
-
-                match pool_service.vehicle_handle(vehicle_id) {
-                    Ok(None) => {
-                        let _ = unsafe {
+                    if !found {
+                        removals.pop_front();
+                        released_vehicle_ids.push(vehicle_id);
+                    } else {
+                        let release_binding = || unsafe {
                             custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
                                 backend,
                                 &binding,
                             )
                         };
-                        removals.pop_front();
+
+                        match pool_service.vehicle_handle(vehicle_id) {
+                            Ok(None) => {
+                                if release_binding() == 1 {
+                                    removals.pop_front();
+                                    released_vehicle_ids.push(vehicle_id);
+                                } else {
+                                    blocked_vehicle_id = Some(vehicle_id);
+                                }
+                            }
+                            Err(_) => {
+                                blocked_vehicle_id = Some(vehicle_id);
+                            }
+                            Ok(Some(handle)) => {
+                                let exists = callback_context
+                                    .gta
+                                    .entity_exists(&_game_context, GTA_POOL_VEHICLE_V1, handle)
+                                    .unwrap_or(false);
+                                if !exists {
+                                    if release_binding() == 1 {
+                                        removals.pop_front();
+                                        released_vehicle_ids.push(vehicle_id);
+                                    } else {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    }
+                                } else {
+                                    let mut current_model_id = -1;
+                                    let read_status = unsafe {
+                                        custom_vehicle_windows_native_read_vehicle_model_id(
+                                            handle,
+                                            &mut current_model_id,
+                                        )
+                                    };
+                                    if read_status != 1
+                                        || current_model_id == binding.native_model_slot
+                                    {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    } else if release_binding() == 1 {
+                                        removals.pop_front();
+                                        released_vehicle_ids.push(vehicle_id);
+                                    } else {
+                                        blocked_vehicle_id = Some(vehicle_id);
+                                    }
+                                }
+                            }
                         }
-                    Err(_) => {
-                        blocked_vehicle_id = Some(vehicle_id);
-                        break;
                     }
-                    Ok(Some(handle)) => {
-                        let exists = callback_context
-                            .gta
-                            .entity_exists(&_game_context, GTA_POOL_VEHICLE_V1, handle)
-                            .unwrap_or(false);
-                        if !exists {
-                            let _ = unsafe {
-                                custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
-                                    backend,
-                                    &binding,
-                                )
-                            };
-                            removals.pop_front();
-                                    break;
-                        }
-
-                        let mut current_model_id = -1;
-                        let read_status = unsafe {
-                            custom_vehicle_windows_native_read_vehicle_model_id(
-                                handle,
-                                &mut current_model_id,
-                            )
-                        };
-                        if read_status != 1 {
-                            blocked_vehicle_id = Some(vehicle_id);
-                            break;
-                        }
-                        if current_model_id == binding.native_model_slot {
-                            blocked_vehicle_id = Some(vehicle_id);
-                            break;
-                        }
-
-                        let _ = unsafe {
-                            custom_vehicle_native_vehicle_model_backend_release_vehicle_binding(
-                                backend,
-                                &binding,
-                            )
-                        };
-                        removals.pop_front();
-                        }
                 }
             }
+        }
+
+        if !released_vehicle_ids.is_empty() {
+            let mut bound_ids = context
+                .bound_vehicle_ids
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            bound_ids.retain(|vehicle_id| !released_vehicle_ids.contains(vehicle_id));
         }
 
         // Preserve per-vehicle remove-before-add ordering when the server reuses
