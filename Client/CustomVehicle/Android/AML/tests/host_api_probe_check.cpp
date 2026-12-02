@@ -159,6 +159,13 @@ int main()
     }
 
     invalid = valid;
+    std::strcpy(invalid.identity.application_id, "com.gta.game");
+    if (!expects(invalid, HostApiValidationResult::Valid))
+    {
+        return 13;
+    }
+
+    invalid = valid;
     std::strcpy(invalid.identity.application_id, "unknown.client");
     if (!expects(invalid, HostApiValidationResult::UnsupportedApplication))
     {
