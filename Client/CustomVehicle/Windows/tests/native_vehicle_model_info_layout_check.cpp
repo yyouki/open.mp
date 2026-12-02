@@ -1,4 +1,5 @@
 #include <gta_sa_vehicle_model_info_layout.hpp>
+#include <custom_vehicle_windows_vehicle_dispatch.hpp>
 
 // This translation unit makes CMake compile the GTA x86 model-info and
 // streaming-table assertions on the Win32 ASI target.
@@ -121,6 +122,25 @@ constexpr bool rejectsWrongVtable() noexcept
 }
 static_assert(rejectsInvalidTxdSlot());
 static_assert(rejectsWrongVtable());
+} // namespace
+
+namespace
+{
+using custom_vehicle::gta_sa::vehicle::resolveSetModelIndexFunction;
+using namespace custom_vehicle::gta_sa::vehicle;
+
+static_assert(resolveSetModelIndexFunction(VehicleVtableAddress) == VehicleSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(AutomobileVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(PlaneVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(HeliVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(MonsterTruckVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(QuadBikeVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(TrailerVtableAddress) == AutomobileSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(BikeVtableAddress) == BikeSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(BmxVtableAddress) == BikeSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(BoatVtableAddress) == BoatSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(TrainVtableAddress) == TrainSetModelIndexAddress);
+static_assert(resolveSetModelIndexFunction(0x12345678u) == 0u);
 } // namespace
 
 void custom_vehicle_native_vehicle_layout_compile_check() {}
