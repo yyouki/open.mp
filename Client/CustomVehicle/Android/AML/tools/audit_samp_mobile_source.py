@@ -155,8 +155,16 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     if vehicle_match is None:
         raise AuditError("vehiclepool.h: packed NEW_VEHICLE declaration is missing")
     before_struct = vehiclepool[: vehicle_match.start()]
-    if before_struct.rfind("#pragma pack(push, 1)") < before_struct.rfind("#pragma pack(pop)"):
-        raise AuditError("vehiclepool.h: NEW_VEHICLE is not inside a packed(1) region")
+    last_pack_push = before_struct.rfind("#pragma pack(push")
+    last_pack_pop = before_struct.rfind("#pragma pack(pop)")
+    if last_pack_push < last_pack_pop:
+        raise AuditError("vehiclepool.h: NEW_VEHICLE is not inside a packed region")
+    active_pack_directive = before_struct[last_pack_push:].splitlines()[0].strip()
+    if active_pack_directive != "#pragma pack(push, 1)":
+        raise AuditError(
+            "vehiclepool.h: NEW_VEHICLE must use #pragma pack(push, 1), "
+            f"found {active_pack_directive!r}"
+        )
 
     struct_body = vehicle_match.group("body")
     field_matches = re.findall(
