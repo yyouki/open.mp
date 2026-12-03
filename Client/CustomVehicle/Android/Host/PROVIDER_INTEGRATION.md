@@ -50,10 +50,12 @@ custom_vehicle::android::unpublishAndroidHostProvider(&provider);
 provider.shutdown(); // Must return HOST_OK before destroying the provider/backend.
 ```
 
-The actual client must also remove its dispatch/tick call sites before provider
-destruction. ABI unregister operations are drain barriers; calling an
-unregister or shutdown operation from inside one of that provider's callbacks
-returns `HOST_BUSY` rather than deadlocking.
+The actual client must also stop new dispatch/tick calls, unpublish the
+provider, and discard every copied host API table before provider destruction.
+Unpublishing prevents new table lookups but does not invalidate a table that a
+client already copied. ABI unregister operations are drain barriers; calling
+an unregister or shutdown operation from inside one of that provider's
+callbacks returns `HOST_BUSY` rather than deadlocking.
 
 ## Identity gate
 
