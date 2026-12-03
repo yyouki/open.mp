@@ -39,13 +39,17 @@ jobs:
             Client/CustomVehicle/Android/java/org/openmp/customvehicle/NativeBridge.java
 
   android-host-rpc-dispatch:
-    name: Android ABI v3 host RPC dispatcher
+    name: Android ABI v3 host provider and RPC dispatcher
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure host dispatcher tests
-        run: cmake -S Client/CustomVehicle/Android/Host -B build/custom-vehicle-android-host -DCMAKE_BUILD_TYPE=Release
+      - name: Configure host dispatcher and provider tests
+        run: >-
+          cmake -S Client/CustomVehicle/Android/Host
+          -B build/custom-vehicle-android-host
+          -DCUSTOM_VEHICLE_ANDROID_HOST_BUILD_TESTS=ON
+          -DCMAKE_BUILD_TYPE=Release
 
       - name: Build host dispatcher tests
         run: cmake --build build/custom-vehicle-android-host --config Release --parallel 2
@@ -111,3 +115,19 @@ jobs:
 
       - name: Build Android shared core
         run: cmake --build "build/android-${{ matrix.abi }}" --config Release --parallel 2
+
+      - name: Configure Android ABI v3 host provider
+        run: >-
+          cmake -S Client/CustomVehicle/Android/Host
+          -B "build/android-host-${{ matrix.abi }}"
+          -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          -DANDROID_ABI="${{ matrix.abi }}"
+          -DANDROID_PLATFORM=android-24
+          -DBUILD_TESTING=OFF
+          -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Android ABI v3 host provider
+        run: >-
+          cmake --build "build/android-host-${{ matrix.abi }}"
+          --target custom_vehicle_android_host_provider
+          --config Release --parallel 2

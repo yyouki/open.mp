@@ -1,49 +1,32 @@
-# Android ABI v3 host RPC dispatcher
+# Android ABI v3 host integration components
 
-This directory contains a platform-neutral C++17 reference dispatcher for the
-Android host ABI v3 callback contract.
+This directory contains reusable, platform-neutral C++17 components for a
+concrete Android multiplayer client to implement the ABI v3 contract.
 
-It is intended for a multiplayer client that has already identified and
-verified its incoming RakNet pre-handler dispatch point. The host calls
-`dispatchIncomingRpc()` with the numeric RPC ID, exact bit count, registered
-ABI v3 callback, and a caller-owned replacement buffer.
+- `include/custom_vehicle_android_rpc_dispatch.hpp`: validates incoming RPC
+  actions and preserves unrelated stock traffic.
+- `include/custom_vehicle_android_host_provider.hpp` and
+  `src/android_host_provider.cpp`: implements the versioned host function
+  table, registration handles, callback drain barriers, outgoing RPC copy
+  semantics, download completion/cancellation, identity validation, and the
+  exported `custom_vehicle_android_get_host_api` entry point.
+- `tests/`: focused tests for packet policy, provider lifecycle, and callback
+  quiescence.
 
-## Dispatch behavior
+The host-provider backend contract, lifecycle ordering, identity gate, and
+remaining client-specific work are documented in
+[PROVIDER_INTEGRATION.md](PROVIDER_INTEGRATION.md).
 
-- Unrelated RPC IDs are forwarded unchanged without invoking the callback.
-- RPC 164 is accepted only as exactly 504 bits (63 bytes). Replacement output
-  must also be exactly 63 bytes.
-- Extension RPCs 220-227 must be byte-aligned and no larger than the ABI's
-  1 MiB RPC limit.
-- `PASS_THROUGH` forwards the original borrowed payload.
-- `CONSUME` and `REJECT` suppress the stock handler.
-- `REPLACE_PAYLOAD` forwards the replacement buffer and computes its exact
-  bit count from the replacement byte length.
-- Unknown actions, non-zero replacement sizes for non-replacement actions,
-  overlapping buffers, invalid capacities, malformed RPC 164 payloads, and
-  oversized payloads are rejected.
+## Build and test
 
-For either forward disposition, the client must invoke the original stock
-handler with the returned payload pointer and bit count. Keep the supplied
-replacement buffer alive until that stock handler returns. The helper never
-replaces or unregisters a stock RPC handler itself.
-
-## Important boundary
-
-This helper is not a SAMP-Mobile patch, does not export
-`custom_vehicle_android_get_host_api`, and does not install a RakNet hook.
-It does not identify a game thread, load DFF/TXD files, register native models,
-or validate an installed APK. The concrete client must embed this dispatcher
-at its audited `RakPeer::HandleRPCPacket()` pre-handler seam, implement every
-ABI v3 host function, verify callback thread/lifetime rules, and allowlist the
-exact application/client/game binary before native operations are enabled.
-
-## Test
-
-Configure, build, and run the focused host-dispatch tests:
+Configure, build, and run the host-provider and dispatcher tests:
 
 ```sh
-cmake -S Client/CustomVehicle/Android/Host -B build/custom-vehicle-android-host
+cmake -S Client/CustomVehicle/Android/Host -B build/custom-vehicle-android-host \
+  -DCUSTOM_VEHICLE_ANDROID_HOST_BUILD_TESTS=ON
 cmake --build build/custom-vehicle-android-host --config Release
 ctest --test-dir build/custom-vehicle-android-host --build-config Release --output-on-failure
 ```
+
+These tests exercise the portable provider contract. They do not replace
+integration testing inside an actual Android multiplayer client.
