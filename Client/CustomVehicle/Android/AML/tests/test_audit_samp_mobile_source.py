@@ -187,6 +187,19 @@ class GameThread
                 for item in results
             ))
 
+    def test_gta_211_comment_only_hook_call_is_not_startup_wiring(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/hooks.cpp"
+            source = path.read_text(encoding="utf-8").replace(
+                "void InstallSpecialHooks()\\n{\\n    InjectHooks();",
+                "void InstallSpecialHooks()\\n{\\n    InjectHooks();\\n    // InstallHooks();",
+            )
+            path.write_text(source, encoding="utf-8")
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any("NOT confirmed" in item for item in results))
+
     def test_gta_211_recognizes_hook_wired_from_startup(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
