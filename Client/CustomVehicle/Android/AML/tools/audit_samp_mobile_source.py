@@ -73,16 +73,30 @@ def _matching_brace(source: str, opening: int) -> int:
     raise AuditError("unterminated C++ block while extracting function")
 
 
+def extract_block(source: str, opening: int, label: str) -> str:
+    """Extract a brace-delimited block, excluding its outer braces."""
+    if opening < 0 or opening >= len(source) or source[opening] != "{":
+        raise AuditError(f"missing opening brace: {label}")
+    closing = _matching_brace(source, opening)
+    return source[opening + 1 : closing]
+
+
 def extract_function(source: str, signature: str, label: str) -> str:
     """Extract a function body identified by a stable signature regex."""
     match = re.search(signature, source)
     if match is None:
         raise AuditError(f"missing function: {label}")
     opening = source.find("{", match.end())
-    if opening < 0:
-        raise AuditError(f"missing function body: {label}")
-    closing = _matching_brace(source, opening)
-    return source[opening + 1 : closing]
+    return extract_block(source, opening, label)
+
+
+def extract_class(source: str, signature: str, label: str) -> str:
+    """Extract a class body identified by a stable class-signature regex."""
+    match = re.search(signature, source)
+    if match is None:
+        raise AuditError(f"missing class: {label}")
+    opening = source.find("{", match.end())
+    return extract_block(source, opening, label)
 
 
 def _read(root: Path, relative_path: str) -> str:
@@ -261,28 +275,54 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
 
     main_loop_body = extract_function(
         main_cpp,
-        r"\bvoid\s+MainLoop\s*\(\s*\)",
+        r"\\bvoid\\s+MainLoop\\s*\\(\\s*\\)",
         "MainLoop",
     )
     if "pNetGame->Process()" not in main_loop_body:
         raise AuditError("MainLoop: CNetGame::Process call site is missing")
 
+    jni_onload = extract_function(
+        main_cpp,
+        r"\\bjint\\s+JNI_OnLoad\\s*\\(",
+        "JNI_OnLoad",
+    )
+    if "InstallSpecialHooks();" not in jni_onload:
+        raise AuditError("JNI_OnLoad: InstallSpecialHooks call site is missing")
+
+    install_special_hooks = extract_function(
+        game_hooks,
+        r"\\bvoid\\s+InstallSpecialHooks\\s*\\(\\s*\\)",
+        "InstallSpecialHooks",
+    )
+    if "InjectHooks();" not in install_special_hooks:
+        raise AuditError(
+            "InstallSpecialHooks: InjectHooks call site is missing"
+        )
+
+    inject_hooks = extract_function(
+        game_hooks,
+        r"\\bvoid\\s+InjectHooks\\s*\\(\\s*\\)",
+        "InjectHooks",
+    )
+    if "CGame::InjectHooks();" not in inject_hooks:
+        raise AuditError("InjectHooks: CGame::InjectHooks call site is missing")
+
     normalized_profile = profile.strip().upper()
     if normalized_profile == "GTA-2.10":
         game_process = extract_function(
             game_cpp,
-            r"\bvoid\s+CGame::Process\s*\(\s*\)",
+            r"\\bvoid\\s+CGame::Process\\s*\\(\\s*\\)",
             "CGame::Process",
         )
         if "MainLoop();" not in game_process:
             raise AuditError("CGame::Process: MainLoop call site is missing")
 
-        inject_hooks = extract_function(
+        inject_game_hooks = extract_function(
             game_cpp,
-            r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
+            r"\\bvoid\\s+CGame::InjectHooks\\s*\\(\\s*\\)",
             "CGame::InjectHooks",
         )
-        compact_inject = re.sub(r"\s+", "", inject_hooks)
+        compact_inject = re.sub(r"\\s+", "", inject_game_hooks)
         if (
             'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
             not in compact_inject
@@ -291,12 +331,13 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
                 "CGame::InjectHooks: engine Process redirect is missing"
             )
         frame_loop_result = (
-            f"{profile}: CGame::Process redirect -> MainLoop frame path confirmed"
+            f"{profile}: JNI_OnLoad -> InstallSpecialHooks -> InjectHooks -> "
+            "CGame::InjectHooks -> MainLoop source path confirmed"
         )
     elif normalized_profile == "GTA-2.11":
         render_hook = extract_function(
             game_hooks,
-            r"\bvoid\s+Render2dStuff_hook\s*\(\s*\)",
+            r"\\bvoid\\s+Render2dStuff_hook\\s*\\(\\s*\\)",
             "Render2dStuff_hook",
         )
         _require_in_order(
@@ -305,45 +346,81 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             "Render2dStuff_hook",
         )
 
-        install_hooks = extract_function(
+        hook_installer = extract_function(
             game_hooks,
-            r"\bvoid\s+InstallHooks\s*\(\s*\)",
+            r"\\bvoid\\s+InstallHooks\\s*\\(\\s*\\)",
             "InstallHooks",
         )
-        compact_install = re.sub(r"\s+", "", install_hooks)
+        compact_installer = re.sub(r"\\s+", "", hook_installer)
         if (
             'CHook::InlineHook("_Z13Render2dStuffv",&Render2dStuff_hook,&Render2dStuff);'
-            not in compact_install
+            not in compact_installer
         ):
-            raise AuditError("InstallHooks: Render2dStuff inline hook is missing")
+            raise AuditError(
+                "InstallHooks: Render2dStuff hook registration is missing"
+            )
 
         game_thread = _read(
             source_root,
             "app/src/main/java/com/rockstargames/oswrapper/GameThread.java",
         )
-        guarded_run = extract_function(
+        executor_thread = extract_class(
             game_thread,
-            r"\bprivate\s+final\s+void\s+guardedRun\s*\(\s*\)",
+            r"\\bprivate\\s+static\\s+final\\s+class\\s+ExecutorThread\\s+extends\\s+Thread",
+            "GameThread.ExecutorThread",
+        )
+        guarded_run = extract_function(
+            executor_thread,
+            r"\\bprivate\\s+final\\s+void\\s+guardedRun\\s*\\(\\s*\\)",
             "GameThread.ExecutorThread.guardedRun",
         )
-        if "GameNative.implOnDrawFrame(f);" not in guarded_run:
+        frame_loop = re.search(
+            r"\\bwhile\\s*\\(\\s*!this\\.exitRequested\\.get\\(\\s*\\)\\s*\\)\\s*\\{",
+            guarded_run,
+        )
+        if frame_loop is None:
             raise AuditError(
-                "GameThread.ExecutorThread: native frame callback is missing"
+                "GameThread.ExecutorThread.guardedRun: exit-controlled frame loop is missing"
+            )
+        loop_opening = guarded_run.find("{", frame_loop.start(), frame_loop.end())
+        frame_loop_body = extract_block(
+            guarded_run,
+            loop_opening,
+            "GameThread.ExecutorThread frame loop",
+        )
+        if "GameNative.implOnDrawFrame(f);" not in frame_loop_body:
+            raise AuditError(
+                "GameThread.ExecutorThread: native frame call must stay inside "
+                "the exit-controlled loop"
             )
 
         thread_run = extract_function(
-            game_thread,
-            r"\bpublic\s+void\s+run\s*\(\s*\)",
+            executor_thread,
+            r"\\bpublic\\s+void\\s+run\\s*\\(\\s*\\)",
             "GameThread.ExecutorThread.run",
         )
         if "guardedRun();" not in thread_run:
             raise AuditError(
                 "GameThread.ExecutorThread.run: guardedRun call is missing"
             )
-        frame_loop_result = (
-            f"{profile}: GameThread frame runner -> Render2dStuff hook -> MainLoop path "
-            "confirmed at source level"
+
+        # The pinned JNI startup calls InstallSpecialHooks, but this function
+        # currently calls InjectHooks only; InstallHooks is not wired there.
+        install_wired = (
+            "InstallHooks();" in jni_onload
+            or "InstallHooks();" in install_special_hooks
         )
+        if install_wired:
+            frame_loop_result = (
+                f"{profile}: Render2dStuff hook is wired from the audited JNI "
+                "startup path; runtime thread identity remains unverified"
+            )
+        else:
+            frame_loop_result = (
+                f"{profile}: InstallHooks is defined but is not called by the "
+                "audited JNI_OnLoad -> InstallSpecialHooks path; the live "
+                "Render2dStuff -> MainLoop network tick is NOT confirmed"
+            )
     else:
         raise AuditError(
             f"unsupported profile {profile!r}; expected GTA-2.10 or GTA-2.11"
@@ -353,7 +430,8 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
         f"{profile}: RakPeer::Receive -> HandleRPCPacket path confirmed",
         f"{profile}: pre-stock-handler payload seam confirmed",
         f"{profile}: zero-payload RPC callback branch confirmed (required by RPC 227)",
-        f"{profile}: MainLoop -> CNetGame::Process network tick confirmed",
+        f"{profile}: MainLoop -> CNetGame::Process function body confirmed",
+        f"{profile}: JNI_OnLoad -> InstallSpecialHooks -> InjectHooks startup chain confirmed",
         frame_loop_result,
         f"{profile}: RPC_WorldVehicleAdd = 164 confirmed",
         f"{profile}: packed NEW_VEHICLE field order confirmed",
