@@ -157,8 +157,8 @@ class GameThread
         path = root / "app/src/main/cpp/samp/game/game.cpp"
         source = path.read_text(encoding="utf-8")
         source = source.replace(
-            "void CGame::Process()\\n{\\n    ProcessMainThreadTasks();",
-            "void CGame::Process()\\n{\\n    MainLoop();\\n    ProcessMainThreadTasks();",
+            "void CGame::Process()\n{\n    ProcessMainThreadTasks();",
+            "void CGame::Process()\n{\n    MainLoop();\n    ProcessMainThreadTasks();",
         )
         path.write_text(source, encoding="utf-8")
 
