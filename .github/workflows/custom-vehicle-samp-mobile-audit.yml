@@ -1,0 +1,65 @@
+name: Custom vehicle SAMP-Mobile source audit
+
+on:
+  push:
+    paths:
+      - "Client/CustomVehicle/Android/AML/tools/audit_samp_mobile_source.py"
+      - "Client/CustomVehicle/Android/AML/tests/test_audit_samp_mobile_source.py"
+      - "Client/CustomVehicle/Android/AML/HOST_ABI_V3_INTEGRATION.md"
+      - ".github/workflows/custom-vehicle-samp-mobile-audit.yml"
+  pull_request:
+    paths:
+      - "Client/CustomVehicle/Android/AML/tools/audit_samp_mobile_source.py"
+      - "Client/CustomVehicle/Android/AML/tests/test_audit_samp_mobile_source.py"
+      - "Client/CustomVehicle/Android/AML/HOST_ABI_V3_INTEGRATION.md"
+      - ".github/workflows/custom-vehicle-samp-mobile-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-audit:
+    name: Audit ${{ matrix.profile }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: GTA-2.10
+            revision: c67c8bdfbc95840ec2d016c456a1a978bdef8fbf
+          - profile: GTA-2.11
+            revision: 0a805d4c3d1adbc0baccd02125901f9987cb1ab1
+
+    steps:
+      - name: Checkout open.mp integration repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run source-audit unit tests
+        run: |
+          python -m unittest discover \
+            -s Client/CustomVehicle/Android/AML/tests \
+            -p "test_audit_samp_mobile_source.py" -v
+
+      - name: Fetch pinned SAMP-Mobile source revision
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: |
+          git init "$RUNNER_TEMP/samp-mobile"
+          git -C "$RUNNER_TEMP/samp-mobile" remote add origin \
+            https://github.com/kuzia15/SAMP-Mobile.git
+          git -C "$RUNNER_TEMP/samp-mobile" fetch --depth=1 origin "$REVISION"
+          git -C "$RUNNER_TEMP/samp-mobile" checkout --detach FETCH_HEAD
+
+      - name: Verify audited source seams
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          python Client/CustomVehicle/Android/AML/tools/audit_samp_mobile_source.py \
+            --source-root "$RUNNER_TEMP/samp-mobile" \
+            --profile "$PROFILE"
