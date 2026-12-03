@@ -45,7 +45,7 @@ std::int32_t testCallback(
     ++state.calls;
     state.last_rpc_id = rpc_id;
     state.last_payload_size = payload_size;
-    CHECK(payload != nullptr);
+    CHECK(payload != nullptr || payload_size == 0u);
     CHECK(replacement_payload != nullptr);
     CHECK(replacement_size != nullptr);
 
@@ -201,6 +201,36 @@ void testExtensionConsumeAndReplace()
     CHECK(replacement[0] == 0xC3u);
 }
 
+void testRpc227ZeroLengthCompletionCanBeConsumed()
+{
+    // RPC 227 is intentionally empty; a null borrowed input is valid here.
+    std::array<std::uint8_t, 1> replacement{};
+    CallbackState state{};
+    state.action = CUSTOM_VEHICLE_ANDROID_RPC_CONSUME;
+
+    const auto result = dispatchIncomingRpc(
+        227u, nullptr, 0u, testCallback, &state,
+        replacement.data(), replacement.size());
+
+    CHECK(result.disposition == RpcDispatchDisposition::Consume);
+    CHECK(state.calls == 1u);
+    CHECK(state.last_rpc_id == 227u);
+    CHECK(state.last_payload_size == 0u);
+}
+
+void testOtherExtensionRpcRejectsEmptyPayload()
+{
+    std::array<std::uint8_t, 1> replacement{};
+    CallbackState state{};
+
+    const auto result = dispatchIncomingRpc(
+        226u, nullptr, 0u, testCallback, &state,
+        replacement.data(), replacement.size());
+
+    CHECK(result.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
+}
+
 void testExtensionRejectsNonByteAlignedPayload()
 {
     const std::array<std::uint8_t, 3> payload{{1u, 2u, 3u}};
@@ -286,6 +316,8 @@ int main()
     testMalformedRpc164IsRejectedBeforeCallback();
     testRpc164RequiresFullReplacementCapacityAndSize();
     testExtensionConsumeAndReplace();
+    testRpc227ZeroLengthCompletionCanBeConsumed();
+    testOtherExtensionRpcRejectsEmptyPayload();
     testExtensionRejectsNonByteAlignedPayload();
     testMalformedCallbackResultsAreRejected();
     testConsumeRejectsUnexpectedReplacementSize();
