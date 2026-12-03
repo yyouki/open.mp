@@ -45,7 +45,11 @@ struct FakeBackend final : AndroidHostBackend
         std::size_t payload_size) noexcept override
     {
         queued_rpc = rpc_id;
-        queued_payload.assign(payload, payload + payload_size);
+        queued_payload.clear();
+        if (payload_size != 0u)
+        {
+            queued_payload.assign(payload, payload + payload_size);
+        }
         return CUSTOM_VEHICLE_ANDROID_HOST_OK;
     }
 
