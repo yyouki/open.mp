@@ -172,3 +172,18 @@ Until the provider is implemented in a concrete client build and the installed
 APK/native libraries are audited, AML must remain diagnostics-only. No
 Windows x86 address, layout, vtable, or collision assumption may be reused on
 Android.
+
+## Repeatable source audit
+
+The source-level assumptions above are checked by
+[the pinned SAMP-Mobile source audit workflow](../../../../.github/workflows/custom-vehicle-samp-mobile-audit.yml).
+It fetches the reviewed revisions rather than mutable branch names:
+
+- GTA-2.10: \`c67c8bdfbc95840ec2d016c456a1a978bdef8fbf\`
+- GTA-2.11: \`0a805d4c3d1adbc0baccd02125901f9987cb1ab1\`
+
+The audit checks the RakPeer dispatch seam, stock-handler payload handoff,
+RPC 164 identifier, packed \`NEW_VEHICLE\` field order, and CNetGame network
+and teardown order. It is deliberately a static source audit. It does not
+verify an installed APK, a native-library SHA-256, Android thread identity,
+or any RenderWare/model-info runtime behavior.

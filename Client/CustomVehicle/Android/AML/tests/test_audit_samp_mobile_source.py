@@ -1,0 +1,117 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+# Import the audit tool from its sibling tools directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+from audit_samp_mobile_source import AuditError, audit_source_tree, extract_function
+
+
+class SampMobileSourceAuditTests(unittest.TestCase):
+    def _write_fixture(self, root: Path) -> None:
+        files = {
+            "app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp": r"""
+Packet* RakPeer::Receive( void )
+{
+    Packet* packet = ReceiveIgnoreRPC();
+    if (packet) HandleRPCPacket((char*)packet->data, packet->length, packet->playerId);
+    return packet;
+}
+bool RakPeer::HandleRPCPacket(const char *data, int length, PlayerID playerId)
+{
+    if (rpcParms.numberOfBitsOfData == 0) {
+        node->staticFunctionPointer(&rpcParms);
+    } else {
+        rpcParms.input = userData;
+        node->staticFunctionPointer(&rpcParms);
+    }
+    return true;
+}
+""",
+            "app/src/main/cpp/samp/net/netgame.cpp": r"""
+CNetGame::~CNetGame()
+{
+    m_pRakClient->Disconnect(0);
+    UnregisterRPCs(m_pRakClient);
+    UnregisterScriptRPCs(m_pRakClient);
+    RakNetworkFactory::DestroyRakClientInterface(m_pRakClient);
+    UninitializePools();
+}
+void CNetGame::Process()
+{
+    UpdateNetwork();
+}
+void CNetGame::UpdateNetwork()
+{
+    while (m_pRakClient->Receive()) {}
+}
+""",
+            "app/src/main/cpp/samp/net/vehiclepool.h": r"""
+#pragma pack(push, 1)
+typedef struct _NEW_VEHICLE
+{
+    VEHICLEID VehicleID;
+    int iVehicleType;
+    CVector vecPos;
+    float fRotation;
+    uint8_t byteInteriorColor1;
+    uint8_t byteInreriorColor2;
+    float fHealth;
+    uint8_t byteInterior;
+    uint32_t dwDoorDamageStatus;
+    uint32_t dwPanelDamageStatus;
+    uint8_t byteLightDamageStatus;
+    uint8_t byteTireDamageStatus;
+    uint8_t byteAddSiren;
+    uint8_t byteModSlots[14];
+    uint8_t bytePaintJob;
+    int iBodyColor1;
+    int iBodyColor2;
+} NEW_VEHICLE;
+#pragma pack(pop)
+""",
+            "app/src/main/cpp/samp/vendor/raknet/SAMP/SAMPRPC.cpp": (
+                "int RPC_WorldVehicleAdd = 164;\n"
+            ),
+        }
+        for relative, content in files.items():
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+    def test_pinned_source_contract_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            self.assertEqual(len(audit_source_tree(root, "fixture")), 6)
+
+    def test_changed_vehicle_rpc_id_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/vendor/raknet/SAMP/SAMPRPC.cpp"
+            path.write_text("int RPC_WorldVehicleAdd = 165;\n", encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "fixture")
+
+    def test_missing_packed_vehicle_layout_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/net/vehiclepool.h"
+            path.write_text(path.read_text(encoding="utf-8").replace(
+                "#pragma pack(push, 1)", "#pragma pack(push, 4)"
+            ), encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "fixture")
+
+    def test_function_extractor_ignores_braces_in_comments_and_strings(self) -> None:
+        source = 'void sample() { const char* s = "}"; /* } */ if (true) { } }'
+        body = extract_function(source, r"void\s+sample\s*\(\s*\)", "sample")
+        self.assertIn('const char* s = "}";', body)
+
+
+if __name__ == "__main__":
+    unittest.main()

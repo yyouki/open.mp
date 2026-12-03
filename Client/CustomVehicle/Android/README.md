@@ -150,3 +150,13 @@ The Android client must still implement all of the following:
 The NDK build proves only that the bridge compiles for an ABI. It does not prove
 that an Android multiplayer client exposes the RPC hook or native model APIs
 needed to render a custom vehicle. No offsets or native layouts are guessed.
+
+
+## Reproducible SAMP-Mobile source audit
+
+The Android RPC integration assumptions are checked against pinned
+SAMP-Mobile source revisions by
+[the source-audit workflow](../../../.github/workflows/custom-vehicle-samp-mobile-audit.yml).
+This protects the known RPC 164 and RakPeer insertion points from unnoticed
+source drift. It remains a source-only check: it does not certify installed
+APK hashes, runtime thread identity, or native game-model loading.
