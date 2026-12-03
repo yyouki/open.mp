@@ -4,11 +4,15 @@ on:
   push:
     paths:
       - "Client/CustomVehicle/Android/AML/tools/audit_samp_mobile_source.py"
+      - "Client/CustomVehicle/Android/AML/tools/audit_android_rpc_interop.py"
       - "Client/CustomVehicle/Android/AML/tests/test_audit_samp_mobile_source.py"
+      - "Client/CustomVehicle/Android/AML/tests/test_audit_android_rpc_interop.py"
       - "Client/CustomVehicle/Android/AML/HOST_ABI_V3_INTEGRATION.md"
       - ".github/workflows/custom-vehicle-samp-mobile-audit.yml"
   pull_request:
     paths:
+      - "Client/CustomVehicle/Android/AML/tools/audit_android_rpc_interop.py"
+      - "Client/CustomVehicle/Android/AML/tests/test_audit_android_rpc_interop.py"
       - "Client/CustomVehicle/Android/AML/tools/audit_samp_mobile_source.py"
       - "Client/CustomVehicle/Android/AML/tests/test_audit_samp_mobile_source.py"
       - "Client/CustomVehicle/Android/AML/HOST_ABI_V3_INTEGRATION.md"
@@ -40,11 +44,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run source-audit unit tests
+      - name: Run Android source-audit unit tests
         run: |
           python -m unittest discover \
             -s Client/CustomVehicle/Android/AML/tests \
             -p "test_audit_samp_mobile_source.py" -v
+          python -m unittest discover \
+            -s Client/CustomVehicle/Android/AML/tests \
+            -p "test_audit_android_rpc_interop.py" -v
 
       - name: Fetch pinned SAMP-Mobile source revision
         env:
@@ -62,4 +69,13 @@ jobs:
         run: |
           python Client/CustomVehicle/Android/AML/tools/audit_samp_mobile_source.py \
             --source-root "$RUNNER_TEMP/samp-mobile" \
+            --profile "$PROFILE"
+
+      - name: Verify server/client RPC interoperability prerequisites
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          python Client/CustomVehicle/Android/AML/tools/audit_android_rpc_interop.py \
+            --samp-mobile-root "$RUNNER_TEMP/samp-mobile" \
+            --openmp-root "$GITHUB_WORKSPACE" \
             --profile "$PROFILE"

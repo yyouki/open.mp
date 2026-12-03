@@ -187,3 +187,43 @@ RPC 164 identifier, packed \`NEW_VEHICLE\` field order, and CNetGame network
 and teardown order. It is deliberately a static source audit. It does not
 verify an installed APK, a native-library SHA-256, Android thread identity,
 or any RenderWare/model-info runtime behavior.
+
+
+## RakNet RPC registration and mapping prerequisites
+
+The open.mp server declares the extension as eight numeric RPCs (220–227) in
+\`Shared/NetCode/custommodels.hpp\`. The SAMP-Mobile candidates currently
+register RPC 164 and the other stock handlers in \`RegisterRPCs()\`; neither
+candidate registers handlers for 220–227.
+
+This matters because \`RakPeer::HandleRPCPacket()\` resolves the incoming
+identifier through its local \`RPCMap\` before calling the stock function
+pointer. A pre-handler dispatch hook alone cannot receive an extension RPC
+that the client has not registered: the packet is rejected as unregistered
+before the hook's intended callback path.
+
+For the audited SAMP-Mobile revisions, the live \`RakPeer::RPC()\`
+implementation serializes \`*uniqueID\` directly as the one-byte RPC ID,
+followed by the compressed payload bit count and payload bytes. It uses the
+normal \`RakClientInterface::RPC()\` BitStream path; the legacy
+\`HandleBufferedRPC()\` code containing a per-connection map lookup is inside
+a commented-out block and is not the active outbound serializer. Therefore,
+the current source does **not** require the server to advertise an additional
+per-connection \`ID_RPC_MAPPING\` entry for custom RPC IDs 220–227.
+
+The client still needs local entries for all eight custom IDs. Incoming
+\`HandleRPCPacket()\` resolves the one-byte ID through its local \`RPCMap\`
+before it invokes the registered callback. If an extension ID is not
+registered, the packet is rejected before the ABI v3 pre-handler dispatch
+can process it. The concrete client patch must therefore register and
+unregister the eight extension identifiers symmetrically, preserve the
+stock RPC 164 registration, and call the existing typed RPC serializer for
+outgoing extension traffic rather than crafting an unframed \`Send()\` packet.
+
+The cross-repository check is automated by
+\`AML/tools/audit_android_rpc_interop.py\`. It compares the server's exact
+220–227 declarations to the client source, verifies local numeric RPC lookup
+and direct one-byte outbound serialization, and reports the missing
+SAMP-Mobile extension registrations as **PENDING** until all eight are
+registered and unregistered symmetrically. It does not change upstream
+SAMP-Mobile or claim runtime interoperability.
