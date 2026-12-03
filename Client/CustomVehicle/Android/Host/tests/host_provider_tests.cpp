@@ -90,7 +90,7 @@ struct FakeBackend final : AndroidHostBackend
     }
 };
 
-custom_vehicle::android::struct RpcState
+struct RpcState
 {
     std::size_t calls = 0u;
 };
