@@ -117,8 +117,8 @@ def _require_in_order(text: str, tokens: Iterable[str], label: str) -> None:
 
 def _has_direct_call(body: str, function_name: str) -> bool:
     """Check for a direct zero-argument call while ignoring C++ comments."""
-    code_only = re.sub(r"/\\*.*?\\*/|//[^\\n]*", "", body, flags=re.DOTALL)
-    pattern = rf"\\b{re.escape(function_name)}\\s*\\(\\s*\\)\\s*;"
+    code_only = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.DOTALL)
+    pattern = rf"\b{re.escape(function_name)}\s*\(\s*\)\s*;"
     return re.search(pattern, code_only) is not None
 
 
