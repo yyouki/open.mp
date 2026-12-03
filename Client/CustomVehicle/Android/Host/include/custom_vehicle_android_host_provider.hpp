@@ -3,9 +3,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
-#include <condition_variable>
 #include <string>
 #include <unordered_map>
 
@@ -20,8 +20,9 @@ namespace custom_vehicle::android
  * It must copy outgoing RPC bytes and download URLs before returning.
  *
  * beginAssetDownload must not call completeAssetDownload before it returns
- * HOST_OK. A successful cancelAssetDownload must stop the worker from issuing
- * any later completion for that handle.
+ * HOST_OK. A successful cancelAssetDownload must arrange exactly one
+ * DOWNLOAD_CANCELLED completion on a worker thread and suppress later
+ * completions for that handle.
  */
 class AndroidHostBackend
 {
