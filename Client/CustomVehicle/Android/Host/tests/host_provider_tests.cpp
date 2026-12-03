@@ -269,6 +269,40 @@ void testGameThreadCallbacksAndUnregister()
     CHECK(ticks == 2u);
 }
 
+void testGameThreadRegistryIsBounded()
+{
+    FakeBackend backend;
+    AndroidHostProvider provider(backend, validIdentity());
+    custom_vehicle_android_host_api api{};
+    CHECK(provider.getHostApi(3u, sizeof(api), &api) == 0);
+
+    std::array<std::uint64_t, 64u> handles{};
+    std::array<std::size_t, 64u> ticks{};
+    for (std::size_t index = 0u; index < handles.size(); ++index)
+    {
+        CHECK(api.register_game_thread_callback(
+            api.host_context, &countTick, &ticks[index], &handles[index]) == 0);
+    }
+
+    std::uint64_t extra_handle = 0u;
+    std::size_t extra_ticks = 0u;
+    CHECK(api.register_game_thread_callback(
+        api.host_context, &countTick, &extra_ticks, &extra_handle)
+        == CUSTOM_VEHICLE_ANDROID_HOST_RESOURCE_LIMIT);
+
+    provider.runGameThreadCallbacks();
+    for (const auto tick_count : ticks)
+    {
+        CHECK(tick_count == 1u);
+    }
+    CHECK(extra_ticks == 0u);
+
+    for (const auto handle : handles)
+    {
+        CHECK(api.unregister_game_thread_callback(api.host_context, handle) == 0);
+    }
+}
+
 void testOutgoingRpcCopiesPayload()
 {
     FakeBackend backend;
@@ -450,6 +484,7 @@ int main()
     testPublishedProviderExport();
     testRpcRegistrationDispatchAndUnregister();
     testGameThreadCallbacksAndUnregister();
+    testGameThreadRegistryIsBounded();
     testOutgoingRpcCopiesPayload();
     testDownloadCompletionAndCancellation();
     testUnregisterDrainsInFlightRpcCallback();
