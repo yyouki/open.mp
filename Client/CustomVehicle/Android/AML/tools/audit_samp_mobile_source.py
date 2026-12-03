@@ -38,7 +38,7 @@ def _matching_brace(source: str, opening: int) -> int:
             continue
         if state in ("string", "character"):
             terminator = '"' if state == "string" else "'"
-            if char == "\":
+            if char == "\\":
                 index += 2
             elif char == terminator:
                 state = "code"
