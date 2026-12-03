@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.20)
 
 project(custom_vehicle_android_host_provider LANGUAGES CXX)
 
+option(
+    CUSTOM_VEHICLE_ANDROID_HOST_BUILD_TESTS
+    "Build the Android host provider and dispatcher test executables"
+    OFF
+)
+
 add_library(custom_vehicle_android_host_provider STATIC
     src/android_host_provider.cpp
 )
@@ -16,9 +22,8 @@ target_include_directories(custom_vehicle_android_host_provider PUBLIC
     ../AML/include
 )
 
-include(CTest)
-
-if(BUILD_TESTING)
+if(CUSTOM_VEHICLE_ANDROID_HOST_BUILD_TESTS)
+    enable_testing()
     find_package(Threads REQUIRED)
 
     add_executable(custom_vehicle_android_rpc_dispatch_tests
