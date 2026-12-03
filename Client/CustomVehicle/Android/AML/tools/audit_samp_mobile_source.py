@@ -122,6 +122,37 @@ def _has_direct_call(body: str, function_name: str) -> bool:
     return re.search(pattern, code_only) is not None
 
 
+def _strip_cpp_comments_and_literals(source: str) -> str:
+    """Remove C++ comments and literals while preserving source line numbers."""
+    token_pattern = re.compile(
+        r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+        flags=re.DOTALL,
+    )
+    return token_pattern.sub(
+        lambda match: "\n" * match.group(0).count("\n"),
+        source,
+    )
+
+
+def _find_start_game_calls(source_root: Path) -> list[str]:
+    """Find direct StartGame() call expressions in non-vendored SAMP C++."""
+    source_dir = source_root / "app/src/main/cpp/samp"
+    if not source_dir.is_dir():
+        raise AuditError(f"missing SAMP source directory: {source_dir}")
+
+    call_pattern = re.compile(r"\bStartGame\s*\(\s*\)\s*;")
+    call_sites: list[str] = []
+    for path in sorted(source_dir.rglob("*.cpp")):
+        if "vendor" in path.parts:
+            continue
+        relative_path = path.relative_to(source_root).as_posix()
+        source = _strip_cpp_comments_and_literals(_read(source_root, relative_path))
+        for match in call_pattern.finditer(source):
+            line_number = source.count("\n", 0, match.start()) + 1
+            call_sites.append(f"{relative_path}:{line_number}")
+    return call_sites
+
+
 def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     """Verify source facts used by the Android ABI v3 integration plan."""
     rakpeer = _read(
@@ -372,6 +403,17 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             r"\bvoid\s+CGame::Process\s*\(\s*\)",
             "CGame::Process",
         )
+        start_game_body = extract_function(
+            game_cpp,
+            r"\bvoid\s+CGame::StartGame\s*\(\s*\)",
+            "CGame::StartGame",
+        )
+        if not _has_direct_call(start_game_body, "InstallHooks"):
+            raise AuditError(
+                "CGame::StartGame: InstallHooks call site is missing"
+            )
+        start_game_calls = _find_start_game_calls(source_root)
+
         inject_game_hooks = extract_function(
             game_cpp,
             r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
@@ -446,11 +488,17 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
                 f"{profile}: Render2dStuff hook is wired from the audited JNI "
                 "startup path; runtime thread identity remains unverified"
             )
+        elif start_game_calls:
+            frame_loop_result = (
+                f"{profile}: CGame::StartGame calls InstallHooks and direct "
+                f"StartGame() callsite(s) were found: {', '.join(start_game_calls)}; "
+                "startup reachability and runtime thread identity are NOT confirmed"
+            )
         else:
             frame_loop_result = (
-                f"{profile}: CGame::Process has no MainLoop call and InstallHooks "
-                "is not called by the audited JNI_OnLoad -> InstallSpecialHooks "
-                "path; the live MainLoop network tick is NOT confirmed"
+                f"{profile}: CGame::StartGame calls InstallHooks, but no direct "
+                "StartGame() callsite was found in non-vendored SAMP C++ sources; "
+                "Render2d hook installation is NOT confirmed"
             )
     else:
         raise AuditError(
