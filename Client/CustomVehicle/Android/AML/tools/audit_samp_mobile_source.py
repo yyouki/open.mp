@@ -113,6 +113,9 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
         source_root,
         "app/src/main/cpp/samp/vendor/raknet/SAMP/SAMPRPC.cpp",
     )
+    main_cpp = _read(source_root, "app/src/main/cpp/samp/main.cpp")
+    game_cpp = _read(source_root, "app/src/main/cpp/samp/game/game.cpp")
+    game_hooks = _read(source_root, "app/src/main/cpp/samp/game/hooks.cpp")
 
     receive_body = extract_function(
         rakpeer,
@@ -256,10 +259,102 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     if "m_pRakClient->Receive()" not in update_body:
         raise AuditError("CNetGame::UpdateNetwork: RakClient Receive call site is missing")
 
+    main_loop_body = extract_function(
+        main_cpp,
+        r"\\bvoid\\s+MainLoop\\s*\\(\\s*\\)",
+        "MainLoop",
+    )
+    if "pNetGame->Process()" not in main_loop_body:
+        raise AuditError("MainLoop: CNetGame::Process call site is missing")
+
+    normalized_profile = profile.strip().upper()
+    if normalized_profile == "GTA-2.10":
+        game_process = extract_function(
+            game_cpp,
+            r"\\bvoid\\s+CGame::Process\\s*\\(\\s*\\)",
+            "CGame::Process",
+        )
+        if "MainLoop();" not in game_process:
+            raise AuditError("CGame::Process: MainLoop call site is missing")
+
+        inject_hooks = extract_function(
+            game_cpp,
+            r"\\bvoid\\s+CGame::InjectHooks\\s*\\(\\s*\\)",
+            "CGame::InjectHooks",
+        )
+        compact_inject = re.sub(r"\\s+", "", inject_hooks)
+        if (
+            'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
+            not in compact_inject
+        ):
+            raise AuditError(
+                "CGame::InjectHooks: engine Process redirect is missing"
+            )
+        frame_loop_result = (
+            f"{profile}: CGame::Process redirect -> MainLoop frame path confirmed"
+        )
+    elif normalized_profile == "GTA-2.11":
+        render_hook = extract_function(
+            game_hooks,
+            r"\\bvoid\\s+Render2dStuff_hook\\s*\\(\\s*\\)",
+            "Render2dStuff_hook",
+        )
+        _require_in_order(
+            render_hook,
+            ("Render2dStuff();", "MainLoop();"),
+            "Render2dStuff_hook",
+        )
+
+        install_hooks = extract_function(
+            game_hooks,
+            r"\\bvoid\\s+InstallHooks\\s*\\(\\s*\\)",
+            "InstallHooks",
+        )
+        compact_install = re.sub(r"\\s+", "", install_hooks)
+        if (
+            'CHook::InlineHook("_Z13Render2dStuffv",&Render2dStuff_hook,&Render2dStuff);'
+            not in compact_install
+        ):
+            raise AuditError("InstallHooks: Render2dStuff inline hook is missing")
+
+        game_thread = _read(
+            source_root,
+            "app/src/main/java/com/rockstargames/oswrapper/GameThread.java",
+        )
+        guarded_run = extract_function(
+            game_thread,
+            r"\\bprivate\\s+final\\s+void\\s+guardedRun\\s*\\(\\s*\\)",
+            "GameThread.ExecutorThread.guardedRun",
+        )
+        if "GameNative.implOnDrawFrame(f);" not in guarded_run:
+            raise AuditError(
+                "GameThread.ExecutorThread: native frame callback is missing"
+            )
+
+        thread_run = extract_function(
+            game_thread,
+            r"\\bpublic\\s+void\\s+run\\s*\\(\\s*\\)",
+            "GameThread.ExecutorThread.run",
+        )
+        if "guardedRun();" not in thread_run:
+            raise AuditError(
+                "GameThread.ExecutorThread.run: guardedRun call is missing"
+            )
+        frame_loop_result = (
+            f"{profile}: GameThread frame runner -> Render2dStuff hook -> MainLoop path "
+            "confirmed at source level"
+        )
+    else:
+        raise AuditError(
+            f"unsupported profile {profile!r}; expected GTA-2.10 or GTA-2.11"
+        )
+
     return [
         f"{profile}: RakPeer::Receive -> HandleRPCPacket path confirmed",
         f"{profile}: pre-stock-handler payload seam confirmed",
         f"{profile}: zero-payload RPC callback branch confirmed (required by RPC 227)",
+        f"{profile}: MainLoop -> CNetGame::Process network tick confirmed",
+        frame_loop_result,
         f"{profile}: RPC_WorldVehicleAdd = 164 confirmed",
         f"{profile}: packed NEW_VEHICLE field order confirmed",
         f"{profile}: CNetGame network and teardown order confirmed",
