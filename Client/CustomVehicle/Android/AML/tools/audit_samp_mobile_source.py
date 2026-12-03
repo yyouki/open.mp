@@ -187,7 +187,8 @@ def _find_cpp_call_sites(
     matches: list[tuple[str, int]] = []
     for path in sorted(cpp_root.rglob("*.cpp")):
         try:
-            original = path.read_text(encoding="utf-8")
+            # Source files may contain legacy non-UTF-8 comments; call-site tokens are ASCII.
+            original = path.read_text(encoding="utf-8", errors="replace")
         except OSError as error:
             raise AuditError(f"cannot read C++ source {path}: {error}") from error
 
