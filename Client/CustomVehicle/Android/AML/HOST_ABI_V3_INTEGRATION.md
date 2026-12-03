@@ -166,12 +166,7 @@ built client and ABI before the host advertises a verified game-thread
 callback. Do not infer Android native-game safety from the phrase "user
 thread" alone.
 
-The source path shows that the RakNet RPC handler is invoked from the thread
-that calls `RakPeer::Receive()`. The candidate's `CNetGame::Process()` owns
-the call site, but the exact caller thread must still be verified on each
-built client and ABI before the host advertises a verified game-thread
-callback. Do not infer Android native-game safety from the phrase "user
-thread" alone.
+
 
 The provider should:
 
