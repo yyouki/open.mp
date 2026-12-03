@@ -118,6 +118,12 @@ struct AndroidHostProvider::DownloadRegistration
 
 namespace
 {
+struct RpcCallbackContext
+{
+    custom_vehicle_android_rpc_handler callback;
+    void* user_data;
+};
+
 std::int32_t invokeRegisteredRpc(
     void* user_data,
     std::uint8_t rpc_id,
@@ -127,16 +133,15 @@ std::int32_t invokeRegisteredRpc(
     std::size_t replacement_capacity,
     std::size_t* replacement_size) noexcept
 {
-    auto* registration =
-        static_cast<AndroidHostProvider::CallbackRegistration*>(user_data);
-    if (registration == nullptr || registration->rpc_callback == nullptr)
+    auto* registration = static_cast<RpcCallbackContext*>(user_data);
+    if (registration == nullptr || registration->callback == nullptr)
     {
         return CUSTOM_VEHICLE_ANDROID_RPC_REJECT;
     }
 
     try
     {
-        return registration->rpc_callback(
+        return registration->callback(
             registration->user_data,
             rpc_id,
             payload,
@@ -402,6 +407,10 @@ RpcDispatchResult AndroidHostProvider::dispatchIncomingRpc(
     }
 
     RpcDispatchResult result{};
+    RpcCallbackContext rpc_context{
+        registration->rpc_callback,
+        registration->user_data
+    };
     {
         CallbackScope callback_scope(this);
         result = ::custom_vehicle::android::dispatchIncomingRpc(
@@ -409,7 +418,7 @@ RpcDispatchResult AndroidHostProvider::dispatchIncomingRpc(
             payload,
             payload_bits,
             &invokeRegisteredRpc,
-            registration.get(),
+            &rpc_context,
             replacement_payload,
             replacement_capacity);
     }
@@ -621,18 +630,29 @@ std::int32_t AndroidHostProvider::cancelAssetDownloadImpl(
     {
         backend_status = CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
     }
-    backendCallFinished();
-
     if (backend_status != CUSTOM_VEHICLE_ANDROID_HOST_OK)
     {
+        backendCallFinished();
         return backend_status;
     }
 
-    return completeAssetDownload(
+    const std::int32_t completion_status = completeAssetDownload(
         download_handle,
         CUSTOM_VEHICLE_ANDROID_DOWNLOAD_CANCELLED,
         nullptr,
         0u);
+    backendCallFinished();
+
+    if (completion_status == CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // A worker may have completed concurrently with the successful cancel.
+        if (downloads_.find(download_handle) == downloads_.end())
+        {
+            return CUSTOM_VEHICLE_ANDROID_HOST_OK;
+        }
+    }
+    return completion_status;
 }
 
 std::int32_t AndroidHostProvider::registerRpcHandler(
@@ -856,7 +876,7 @@ custom_vehicle_android_get_host_api(
     std::uint32_t caller_struct_size,
     custom_vehicle_android_host_api* out_api)
 {
-    auto* provider = custom_vehicle::android::g_active_provider.load();
+    auto* provider = g_active_provider.load();
     if (provider == nullptr)
     {
         return CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_CLIENT;
