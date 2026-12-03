@@ -193,8 +193,8 @@ class GameThread
             self._write_fixture(root)
             path = root / "app/src/main/cpp/samp/game/hooks.cpp"
             source = path.read_text(encoding="utf-8").replace(
-                "void InstallSpecialHooks()\\n{\\n    InjectHooks();",
-                "void InstallSpecialHooks()\\n{\\n    InjectHooks();\\n    // InstallHooks();",
+                "void InstallSpecialHooks()\n{\n    InjectHooks();",
+                "void InstallSpecialHooks()\n{\n    InjectHooks();\n    // InstallHooks();",
             )
             path.write_text(source, encoding="utf-8")
             results = audit_source_tree(root, "GTA-2.11")
