@@ -38,7 +38,7 @@ def _matching_brace(source: str, opening: int) -> int:
             continue
         if state in ("string", "character"):
             terminator = '"' if state == "string" else "'"
-            if char == "\\":
+            if char == "\":
                 index += 2
             elif char == terminator:
                 state = "code"
@@ -261,7 +261,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
 
     main_loop_body = extract_function(
         main_cpp,
-        r"\\bvoid\\s+MainLoop\\s*\\(\\s*\\)",
+        r"\bvoid\s+MainLoop\s*\(\s*\)",
         "MainLoop",
     )
     if "pNetGame->Process()" not in main_loop_body:
@@ -271,7 +271,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     if normalized_profile == "GTA-2.10":
         game_process = extract_function(
             game_cpp,
-            r"\\bvoid\\s+CGame::Process\\s*\\(\\s*\\)",
+            r"\bvoid\s+CGame::Process\s*\(\s*\)",
             "CGame::Process",
         )
         if "MainLoop();" not in game_process:
@@ -279,10 +279,10 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
 
         inject_hooks = extract_function(
             game_cpp,
-            r"\\bvoid\\s+CGame::InjectHooks\\s*\\(\\s*\\)",
+            r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
             "CGame::InjectHooks",
         )
-        compact_inject = re.sub(r"\\s+", "", inject_hooks)
+        compact_inject = re.sub(r"\s+", "", inject_hooks)
         if (
             'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
             not in compact_inject
@@ -296,7 +296,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     elif normalized_profile == "GTA-2.11":
         render_hook = extract_function(
             game_hooks,
-            r"\\bvoid\\s+Render2dStuff_hook\\s*\\(\\s*\\)",
+            r"\bvoid\s+Render2dStuff_hook\s*\(\s*\)",
             "Render2dStuff_hook",
         )
         _require_in_order(
@@ -307,10 +307,10 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
 
         install_hooks = extract_function(
             game_hooks,
-            r"\\bvoid\\s+InstallHooks\\s*\\(\\s*\\)",
+            r"\bvoid\s+InstallHooks\s*\(\s*\)",
             "InstallHooks",
         )
-        compact_install = re.sub(r"\\s+", "", install_hooks)
+        compact_install = re.sub(r"\s+", "", install_hooks)
         if (
             'CHook::InlineHook("_Z13Render2dStuffv",&Render2dStuff_hook,&Render2dStuff);'
             not in compact_install
@@ -323,7 +323,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
         )
         guarded_run = extract_function(
             game_thread,
-            r"\\bprivate\\s+final\\s+void\\s+guardedRun\\s*\\(\\s*\\)",
+            r"\bprivate\s+final\s+void\s+guardedRun\s*\(\s*\)",
             "GameThread.ExecutorThread.guardedRun",
         )
         if "GameNative.implOnDrawFrame(f);" not in guarded_run:
@@ -333,7 +333,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
 
         thread_run = extract_function(
             game_thread,
-            r"\\bpublic\\s+void\\s+run\\s*\\(\\s*\\)",
+            r"\bpublic\s+void\s+run\s*\(\s*\)",
             "GameThread.ExecutorThread.run",
         )
         if "guardedRun();" not in thread_run:
