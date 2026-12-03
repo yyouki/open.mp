@@ -123,6 +123,7 @@ struct DownloadState
     std::int32_t status = -1;
     std::size_t data_size = 0u;
     std::uint8_t first_byte = 0u;
+    std::thread::id callback_thread{};
 };
 
 void onDownload(
@@ -136,6 +137,7 @@ void onDownload(
     state.status = status;
     state.data_size = data_size;
     state.first_byte = data_size == 0u ? 0u : data[0];
+    state.callback_thread = std::this_thread::get_id();
 }
 
 custom_vehicle_android_client_identity validIdentity()
@@ -183,6 +185,28 @@ void testApiNegotiationAndIdentityValidation()
         CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION,
         sizeof(api),
         &api) == CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_CLIENT);
+}
+
+void testPublishedProviderExport()
+{
+    FakeBackend backend;
+    AndroidHostProvider provider(backend, validIdentity());
+    custom_vehicle_android_host_api api{};
+
+    CHECK(custom_vehicle::android::publishAndroidHostProvider(&provider)
+        == CUSTOM_VEHICLE_ANDROID_HOST_OK);
+    CHECK(custom_vehicle_android_get_host_api(
+        CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION,
+        sizeof(api),
+        &api) == CUSTOM_VEHICLE_ANDROID_HOST_OK);
+    CHECK(api.host_context == &provider);
+    CHECK(custom_vehicle::android::unpublishAndroidHostProvider(&provider)
+        == CUSTOM_VEHICLE_ANDROID_HOST_OK);
+    CHECK(custom_vehicle_android_get_host_api(
+        CUSTOM_VEHICLE_ANDROID_HOST_ABI_VERSION,
+        sizeof(api),
+        &api) == CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_CLIENT);
+    CHECK(provider.shutdown() == CUSTOM_VEHICLE_ANDROID_HOST_OK);
 }
 
 void testRpcRegistrationDispatchAndUnregister()
@@ -274,9 +298,13 @@ void testDownloadCompletionAndCancellation()
     CHECK(first_handle == backend.last_download_handle);
     CHECK(backend.download_url == "https://example.test/car.dff");
     const std::array<std::uint8_t, 3> data{{0x7Bu, 0x11u, 0x22u}};
-    CHECK(provider.completeAssetDownload(
-        first_handle, CUSTOM_VEHICLE_ANDROID_DOWNLOAD_OK,
-        data.data(), data.size()) == 0);
+    std::thread completion_worker([&]() {
+        CHECK(provider.completeAssetDownload(
+            first_handle, CUSTOM_VEHICLE_ANDROID_DOWNLOAD_OK,
+            data.data(), data.size()) == 0);
+    });
+    completion_worker.join();
+    CHECK(completed.callback_thread != std::this_thread::get_id());
     CHECK(completed.calls == 1u);
     CHECK(completed.status == CUSTOM_VEHICLE_ANDROID_DOWNLOAD_OK);
     CHECK(completed.data_size == 3u);
@@ -415,6 +443,7 @@ void testShutdownDrainsAndRejectsNewRegistrations()
 int main()
 {
     testApiNegotiationAndIdentityValidation();
+    testPublishedProviderExport();
     testRpcRegistrationDispatchAndUnregister();
     testGameThreadCallbacksAndUnregister();
     testOutgoingRpcCopiesPayload();
