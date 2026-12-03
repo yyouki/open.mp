@@ -85,7 +85,7 @@ typedef struct _NEW_VEHICLE
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
-            self.assertEqual(len(audit_source_tree(root, "fixture")), 6)
+            self.assertEqual(len(audit_source_tree(root, "fixture")), 7)
 
     def test_changed_vehicle_rpc_id_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
