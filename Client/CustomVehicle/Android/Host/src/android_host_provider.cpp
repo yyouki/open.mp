@@ -1,5 +1,6 @@
 #include "custom_vehicle_android_host_provider.hpp"
 
+#include <array>
 #include <cstring>
 #include <vector>
 
@@ -433,50 +434,49 @@ RpcDispatchResult AndroidHostProvider::dispatchIncomingRpc(
 
 void AndroidHostProvider::runGameThreadCallbacks() noexcept
 {
-    std::vector<std::shared_ptr<CallbackRegistration>> candidates;
-    try
+    std::array<std::shared_ptr<CallbackRegistration>, kMaximumRegistrations> candidates{};
+    std::size_t candidate_count = 0u;
     {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shutting_down_)
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (shutting_down_)
-            {
-                return;
-            }
-            candidates.reserve(game_registrations_.size());
-            for (const auto& item : game_registrations_)
-            {
-                candidates.push_back(item.second);
-            }
+            return;
         }
 
-        for (const auto& registration : candidates)
+        for (const auto& item : game_registrations_)
         {
+            if (candidate_count == candidates.size())
             {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (shutting_down_ || !registration->accepting)
-                {
-                    continue;
-                }
-                ++registration->in_flight;
+                break;
             }
-
-            {
-                CallbackScope callback_scope(this);
-                try
-                {
-                    registration->tick_callback(registration->user_data);
-                }
-                catch (...)
-                {
-                    // A foreign callback cannot unwind through the host tick.
-                }
-            }
-            callbackFinished(registration);
+            candidates[candidate_count++] = item.second;
         }
     }
-    catch (...)
+
+    for (std::size_t index = 0u; index < candidate_count; ++index)
     {
-        // Allocation failure skips this tick; it never escapes the game loop.
+        const auto& registration = candidates[index];
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (shutting_down_ || !registration->accepting)
+            {
+                continue;
+            }
+            ++registration->in_flight;
+        }
+
+        {
+            CallbackScope callback_scope(this);
+            try
+            {
+                registration->tick_callback(registration->user_data);
+            }
+            catch (...)
+            {
+                // A foreign callback cannot unwind through the host tick.
+            }
+        }
+        callbackFinished(registration);
     }
 }
 
