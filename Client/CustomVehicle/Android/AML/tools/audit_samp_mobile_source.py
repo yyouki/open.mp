@@ -146,7 +146,9 @@ def _find_start_game_calls(source_root: Path) -> list[str]:
         if "vendor" in path.parts:
             continue
         relative_path = path.relative_to(source_root).as_posix()
-        source = _strip_cpp_comments_and_literals(_read(source_root, relative_path))
+        # Source files may contain legacy non-UTF-8 comments; preserve ASCII identifiers.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        source = _strip_cpp_comments_and_literals(source)
         for match in call_pattern.finditer(source):
             line_number = source.count("\n", 0, match.start()) + 1
             call_sites.append(f"{relative_path}:{line_number}")
