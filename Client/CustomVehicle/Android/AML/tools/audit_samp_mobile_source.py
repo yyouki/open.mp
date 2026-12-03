@@ -468,11 +468,10 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             ("if(g_bPlaySAMP) return;", "pGame->StartGame();", "g_bPlaySAMP = true;"),
             "MainMenu_OnStartSAMP",
         )
-        if not any(site.endswith("/game/hooks.cpp:1502") for site in start_game_calls):
-            if not any(site.startswith("app/src/main/cpp/samp/game/hooks.cpp:") for site in start_game_calls):
-                raise AuditError(
-                    "MainMenu_OnStartSAMP: direct pGame->StartGame() callsite was not found"
-                )
+        if not any(site.startswith("app/src/main/cpp/samp/game/hooks.cpp:") for site in start_game_calls):
+            raise AuditError(
+                "MainMenu_OnStartSAMP: direct pGame->StartGame() callsite was not found"
+            )
 
         game_thread = _read(
             source_root,
