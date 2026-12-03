@@ -232,6 +232,23 @@ class GameThread
                 for item in results
             ))
 
+    def test_start_game_scanner_tolerates_legacy_source_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source_dir = root / "app/src/main/cpp/samp/game"
+            source_dir.mkdir(parents=True, exist_ok=True)
+            source = source_dir / "legacy.cpp"
+            source.write_bytes(
+                b"// legacy comment: \xff\n"
+                b"void StartClient() { pGame->StartGame(); }\n"
+            )
+            from audit_samp_mobile_source import _find_start_game_calls
+
+            self.assertEqual(
+                _find_start_game_calls(root),
+                ["app/src/main/cpp/samp/game/legacy.cpp:2"],
+            )
+
     def test_start_game_installer_without_callsite_is_not_active_startup_proof(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
