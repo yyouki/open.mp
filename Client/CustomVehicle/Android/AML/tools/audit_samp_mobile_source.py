@@ -360,6 +360,25 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
                 "InstallHooks: Render2dStuff hook registration is missing"
             )
 
+        game_process = extract_function(
+            game_cpp,
+            r"\bvoid\s+CGame::Process\s*\(\s*\)",
+            "CGame::Process",
+        )
+        inject_game_hooks = extract_function(
+            game_cpp,
+            r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
+            "CGame::InjectHooks",
+        )
+        compact_inject = re.sub(r"\s+", "", inject_game_hooks)
+        if (
+            'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
+            not in compact_inject
+        ):
+            raise AuditError(
+                "CGame::InjectHooks: engine Process redirect is missing"
+            )
+
         game_thread = _read(
             source_root,
             "app/src/main/java/com/rockstargames/oswrapper/GameThread.java",
@@ -410,16 +429,21 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             "InstallHooks();" in jni_onload
             or "InstallHooks();" in install_special_hooks
         )
-        if install_wired:
+        if "MainLoop();" in game_process:
+            frame_loop_result = (
+                f"{profile}: CGame::Process -> MainLoop path is present; "
+                "runtime thread identity remains unverified"
+            )
+        elif install_wired:
             frame_loop_result = (
                 f"{profile}: Render2dStuff hook is wired from the audited JNI "
                 "startup path; runtime thread identity remains unverified"
             )
         else:
             frame_loop_result = (
-                f"{profile}: InstallHooks is defined but is not called by the "
-                "audited JNI_OnLoad -> InstallSpecialHooks path; the live "
-                "Render2dStuff -> MainLoop network tick is NOT confirmed"
+                f"{profile}: CGame::Process has no MainLoop call and InstallHooks "
+                "is not called by the audited JNI_OnLoad -> InstallSpecialHooks "
+                "path; the live MainLoop network tick is NOT confirmed"
             )
     else:
         raise AuditError(
