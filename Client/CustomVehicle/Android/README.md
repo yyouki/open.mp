@@ -162,7 +162,9 @@ source drift. It remains a source-only check: it does not certify installed
 APK hashes, runtime thread identity, or native game-model loading.
 
 
-The Android integration track now also audits the SAMP-Mobile RakNet RPC
-registration and per-connection mapping prerequisites against the server's
+The Android integration track also audits the SAMP-Mobile RakNet RPC
+registration and direct numeric RPC serialization against the server's
+RPC 220–227 declarations. The current upstream candidates still lack the
+eight extension registrations; see [the ABI v3 integration audit](AML/HOST_ABI_V3_INTEGRATION.md).
 RPC 220–227 declarations. The current upstream client candidates still lack
 those extension registrations; see [the ABI v3 integration audit](AML/HOST_ABI_V3_INTEGRATION.md).
