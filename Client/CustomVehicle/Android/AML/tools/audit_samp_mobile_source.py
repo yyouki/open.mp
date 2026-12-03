@@ -485,7 +485,8 @@ def main() -> int:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
     for result in results:
-        print(f"PASS: {result}")
+        severity = "WARN" if "NOT confirmed" in result else "PASS"
+        print(f"{severity}: {result}")
     return 0
 
 
