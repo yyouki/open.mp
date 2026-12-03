@@ -137,12 +137,36 @@ For extension RPC IDs 220-227, route the byte payload through
 
 ## Threading and lifecycle constraints
 
+The pinned source revisions expose different candidate frame-loop entry points:
+
+- **GTA-2.10:** `CGame::InjectHooks()` redirects the engine's
+  `CGame::Process()` to the SAMP-Mobile implementation. That implementation
+  calls `MainLoop()`, which calls `pNetGame->Process()`.
+- **GTA-2.11:** `InstallHooks()` installs `Render2dStuff_hook()` on the
+  engine's `Render2dStuff` function. The hook calls the original renderer and
+  then `MainLoop()`, which calls `pNetGame->Process()`. The Java
+  `GameThread.ExecutorThread` runs `GameNative.implOnDrawFrame()` from its
+  `guardedRun()` loop.
+
+These are source-level frame-loop paths, not runtime thread-identity proof.
+In GTA-2.11 the implementation of `GameNative.implOnDrawFrame()` is supplied
+by the prebuilt `Game` native library and is not present in the reviewed
+SAMP-Mobile source tree. The pinned-source audit therefore verifies the
+visible call sites and hook registration, but it does not claim that the
+installed binary uses the same thread or that `pthread_self()` / Linux TID is
+stable across pause, resume, or activity recreation. Before enabling the ABI
+v3 game-thread callback, instrument the actual target binary at the frame hook
+and RPC callback, record thread IDs, and verify the expected call path across
+connect, disconnect, pause, and resume.
+
 The source path shows that the RakNet RPC handler is invoked from the thread
 that calls `RakPeer::Receive()`. The candidate's `CNetGame::Process()` owns
 the call site, but the exact caller thread must still be verified on each
 built client and ABI before the host advertises a verified game-thread
 callback. Do not infer Android native-game safety from the phrase "user
 thread" alone.
+
+
 
 The provider should:
 
