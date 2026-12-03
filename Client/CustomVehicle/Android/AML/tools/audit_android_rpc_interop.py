@@ -325,10 +325,10 @@ def audit_interoperability(samp_mobile_root: Path, openmp_root: Path, profile: s
         f"{profile}: stock RPC 164 registration and teardown remain present",
         extension_state,
         (
-            f"{profile}: source-only audit; it does not prove installed APK identity, runtime acceptance, or native model rendering",
-
+            f"{profile}: source-only audit; it does not prove installed APK identity, "
+            "runtime acceptance, or native model rendering"
+        ),
     ]
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
