@@ -430,6 +430,50 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
                 "CGame::InjectHooks: engine Process redirect is missing"
             )
 
+        # Main menu update is hooked during JNI startup. Its callback enters SAMP,
+        # which starts CGame and installs the existing Render2d frame hook.
+        compact_special = re.sub(r"\s+", "", install_special_hooks)
+        if (
+            'CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf",&MainMenuScreen__Update_hook,&MainMenuScreen__Update);'
+            not in compact_special
+        ):
+            raise AuditError(
+                "InstallSpecialHooks: MainMenuScreen::Update hook registration is missing"
+            )
+
+        _require_in_order(
+            jni_onload,
+            ("InstallSpecialHooks();", "pGame = new CGame();"),
+            "JNI_OnLoad",
+        )
+
+        main_menu_update = extract_function(
+            game_hooks,
+            r"\bunsigned\s+int\s+MainMenuScreen__Update_hook\s*\(",
+            "MainMenuScreen__Update_hook",
+        )
+        _require_in_order(
+            main_menu_update,
+            ("MainMenuScreen__Update(thiz, a2);", "MainMenu_OnStartSAMP();"),
+            "MainMenuScreen__Update_hook",
+        )
+
+        main_menu_start = extract_function(
+            game_hooks,
+            r"\bvoid\s+MainMenu_OnStartSAMP\s*\(\s*\)",
+            "MainMenu_OnStartSAMP",
+        )
+        _require_in_order(
+            main_menu_start,
+            ("if(g_bPlaySAMP) return;", "pGame->StartGame();", "g_bPlaySAMP = true;"),
+            "MainMenu_OnStartSAMP",
+        )
+        if not any(site.endswith("/game/hooks.cpp:1502") for site in start_game_calls):
+            if not any(site.startswith("app/src/main/cpp/samp/game/hooks.cpp:") for site in start_game_calls):
+                raise AuditError(
+                    "MainMenu_OnStartSAMP: direct pGame->StartGame() callsite was not found"
+                )
+
         game_thread = _read(
             source_root,
             "app/src/main/java/com/rockstargames/oswrapper/GameThread.java",
@@ -490,17 +534,13 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
                 f"{profile}: Render2dStuff hook is wired from the audited JNI "
                 "startup path; runtime thread identity remains unverified"
             )
-        elif start_game_calls:
-            frame_loop_result = (
-                f"{profile}: CGame::StartGame calls InstallHooks and direct "
-                f"StartGame() callsite(s) were found: {', '.join(start_game_calls)}; "
-                "startup reachability and runtime thread identity are NOT confirmed"
-            )
         else:
             frame_loop_result = (
-                f"{profile}: CGame::StartGame calls InstallHooks, but no direct "
-                "StartGame() callsite was found in non-vendored SAMP C++ sources; "
-                "Render2d hook installation is NOT confirmed"
+                f"{profile}: JNI_OnLoad -> InstallSpecialHooks -> "
+                "MainMenuScreen::Update hook -> MainMenu_OnStartSAMP -> "
+                "CGame::StartGame -> InstallHooks -> Render2dStuff_hook -> "
+                "MainLoop -> CNetGame::Process source path confirmed; "
+                "runtime callback ordering and thread identity remain unverified"
             )
     else:
         raise AuditError(
