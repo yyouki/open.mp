@@ -84,11 +84,14 @@ call `hasAsset(type, checksum, expectedSize)` to re-read and verify the file
 from disk. Only then should the host pass `assetPath(type, checksum)` to its
 model loader.
 
-The reusable pre-handler action dispatcher and focused tests are in
-[Android/Host](Host/README.md). It validates ABI v3 callback results, protects
-RPC 164's exact 63-byte replacement contract, and leaves unrelated native RPCs
-untouched. It is a reference component for a concrete client integration; it
-does not itself patch SAMP-Mobile or install RakNet hooks.
+The reusable ABI v3 host provider, pre-handler action dispatcher, and focused
+tests are in [Android/Host](Host/PROVIDER_INTEGRATION.md). The provider
+implements the exported function table, callback registration and drain
+barriers, outgoing RPC copy semantics, download completion/cancellation, and
+client identity validation. A concrete SAMP-Mobile backend must still bind
+these interfaces to the actual RakNet, send-queue, verified game-thread, and
+download facilities; this code does not itself patch SAMP-Mobile or install
+game hooks.
 
 ## AML integration track
 
