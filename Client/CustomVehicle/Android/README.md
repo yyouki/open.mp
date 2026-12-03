@@ -156,7 +156,7 @@ needed to render a custom vehicle. No offsets or native layouts are guessed.
 
 The Android RPC integration assumptions are checked against pinned
 SAMP-Mobile source revisions by
-[the source-audit workflow](../../../../.github/workflows/custom-vehicle-samp-mobile-audit.yml).
+[the source-audit workflow](../../../.github/workflows/custom-vehicle-samp-mobile-audit.yml).
 This protects the known RPC 164 and RakPeer insertion points from unnoticed
 source drift. It remains a source-only check: it does not certify installed
 APK hashes, runtime thread identity, or native game-model loading.
