@@ -23,8 +23,9 @@ network and download facilities:
 2. `beginAssetDownload` must copy the URL and schedule worker I/O. It receives
    a provider handle and later calls `completeAssetDownload` exactly once.
    It must not complete synchronously before `beginAssetDownload` returns.
-3. `cancelAssetDownload` must stop the worker and guarantee that it will not
-   call `completeAssetDownload` again after a successful return.
+3. `cancelAssetDownload` must stop the worker, then deliver one
+   `DOWNLOAD_CANCELLED` completion from a worker thread. It must guarantee
+   that no other completion for that handle occurs after a successful return.
 
 The client calls `dispatchIncomingRpc` from the audited RakNet pre-handler
 seam immediately before the original stock RPC callback. For forward results,
