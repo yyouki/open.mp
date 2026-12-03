@@ -107,6 +107,18 @@ typedef struct _NEW_VEHICLE
             with self.assertRaises(AuditError):
                 audit_source_tree(root, "fixture")
 
+    def test_missing_zero_payload_rpc_branch_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp"
+            path.write_text(path.read_text(encoding="utf-8").replace(
+                "rpcParms.numberOfBitsOfData == 0",
+                "rpcParms.numberOfBitsOfData != 0",
+            ), encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "fixture")
+
     def test_function_extractor_ignores_braces_in_comments_and_strings(self) -> None:
         source = 'void sample() { const char* s = "}"; /* } */ if (true) { } }'
         body = extract_function(source, r"void\s+sample\s*\(\s*\)", "sample")
