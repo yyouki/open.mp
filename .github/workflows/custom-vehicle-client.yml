@@ -39,7 +39,7 @@ jobs:
             Client/CustomVehicle/Android/java/org/openmp/customvehicle/NativeBridge.java
 
   android-host-rpc-dispatch:
-    name: Android ABI v3 host RPC dispatcher
+    name: Android ABI v3 host provider and RPC dispatcher
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
