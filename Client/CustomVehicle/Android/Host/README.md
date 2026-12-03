@@ -22,7 +22,8 @@ remaining client-specific work are documented in
 Configure, build, and run the host-provider and dispatcher tests:
 
 ```sh
-cmake -S Client/CustomVehicle/Android/Host -B build/custom-vehicle-android-host
+cmake -S Client/CustomVehicle/Android/Host -B build/custom-vehicle-android-host \
+  -DCUSTOM_VEHICLE_ANDROID_HOST_BUILD_TESTS=ON
 cmake --build build/custom-vehicle-android-host --config Release
 ctest --test-dir build/custom-vehicle-android-host --build-config Release --output-on-failure
 ```
