@@ -38,6 +38,21 @@ jobs:
             -d "$RUNNER_TEMP/custom-vehicle-java" \
             Client/CustomVehicle/Android/java/org/openmp/customvehicle/NativeBridge.java
 
+  android-host-rpc-dispatch:
+    name: Android ABI v3 host RPC dispatcher
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure host dispatcher tests
+        run: cmake -S Client/CustomVehicle/Android/Host -B build/custom-vehicle-android-host -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build host dispatcher tests
+        run: cmake --build build/custom-vehicle-android-host --config Release --parallel 2
+
+      - name: Test host dispatcher
+        run: ctest --test-dir build/custom-vehicle-android-host --build-config Release --output-on-failure
+
   host-build:
     name: Shared core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
