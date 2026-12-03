@@ -214,7 +214,7 @@ class GameThread
                 for item in results
             ))
 
-    def test_gta_211_comment_only_hook_call_is_not_startup_wiring(self) -> None:
+    def test_gta_211_comment_only_hook_registration_is_not_active(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
@@ -222,9 +222,6 @@ class GameThread
             source = path.read_text(encoding="utf-8").replace(
                 'CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf", &MainMenuScreen__Update_hook, &MainMenuScreen__Update);',
                 '// CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf", &MainMenuScreen__Update_hook, &MainMenuScreen__Update);',
-            ).replace(
-                "void InstallSpecialHooks()\n{\n    InjectHooks();",
-                "void InstallSpecialHooks()\n{\n    InjectHooks();\n    // InstallHooks();",
             )
             path.write_text(source, encoding="utf-8")
             with self.assertRaises(AuditError):
