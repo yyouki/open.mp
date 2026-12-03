@@ -101,6 +101,107 @@ def _require_in_order(text: str, tokens: Iterable[str], label: str) -> None:
         cursor = position
 
 
+def _mask_cpp_comments_and_literals(source: str) -> str:
+    """Mask comments and string/character literals while preserving line numbers."""
+    output = list(source)
+    state = "code"
+    index = 0
+
+    while index < len(source):
+        char = source[index]
+        following = source[index + 1] if index + 1 < len(source) else ""
+
+        if state == "line_comment":
+            if char == "\n":
+                state = "code"
+            else:
+                output[index] = " "
+            index += 1
+            continue
+
+        if state == "block_comment":
+            if char == "*" and following == "/":
+                output[index] = " "
+                output[index + 1] = " "
+                state = "code"
+                index += 2
+            else:
+                if char != "\n":
+                    output[index] = " "
+                index += 1
+            continue
+
+        if state in ("string", "character"):
+            terminator = '"' if state == "string" else "'"
+            if char == "\\":
+                output[index] = " "
+                if index + 1 < len(source):
+                    if source[index + 1] != "\n":
+                        output[index + 1] = " "
+                    index += 2
+                else:
+                    index += 1
+            elif char == terminator:
+                output[index] = " "
+                state = "code"
+                index += 1
+            else:
+                if char != "\n":
+                    output[index] = " "
+                index += 1
+            continue
+
+        if char == "/" and following == "/":
+            output[index] = " "
+            output[index + 1] = " "
+            state = "line_comment"
+            index += 2
+        elif char == "/" and following == "*":
+            output[index] = " "
+            output[index + 1] = " "
+            state = "block_comment"
+            index += 2
+        elif char == '"':
+            output[index] = " "
+            state = "string"
+            index += 1
+        elif char == "'":
+            output[index] = " "
+            state = "character"
+            index += 1
+        else:
+            index += 1
+
+    return "".join(output)
+
+
+def _find_cpp_call_sites(
+    source_root: Path,
+    pattern: str,
+) -> list[tuple[str, int]]:
+    """Find source-level C++ call sites, excluding comments and literals."""
+    cpp_root = source_root / "app/src/main/cpp"
+    if not cpp_root.is_dir():
+        raise AuditError(f"missing C++ source directory: {cpp_root}")
+
+    matches: list[tuple[str, int]] = []
+    for path in sorted(cpp_root.rglob("*.cpp")):
+        try:
+            original = path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise AuditError(f"cannot read C++ source {path}: {error}") from error
+
+        code = _mask_cpp_comments_and_literals(original)
+        for match in re.finditer(pattern, code):
+            line_number = code.count("\n", 0, match.start()) + 1
+            matches.append((path.relative_to(source_root).as_posix(), line_number))
+    return matches
+
+
+def _format_call_sites(sites: list[tuple[str, int]]) -> str:
+    return ", ".join(f"{path}:{line}" for path, line in sites) if sites else "none"
+
+
 def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     """Verify source facts used by the Android ABI v3 integration plan."""
     rakpeer = _read(
@@ -256,6 +357,58 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     if "m_pRakClient->Receive()" not in update_body:
         raise AuditError("CNetGame::UpdateNetwork: RakClient Receive call site is missing")
 
+    # Trace the explicit C++ call graph instead of inferring it from method names.
+    game_cpp = _read(source_root, "app/src/main/cpp/samp/game/game.cpp")
+    game_process_body = extract_function(
+        game_cpp,
+        r"\bvoid\s+CGame::Process\s*\(\s*\)",
+        "CGame::Process",
+    )
+    main_loop_definitions = _find_cpp_call_sites(
+        source_root,
+        r"\bMainLoop\s*\(\s*\)\s*\{",
+    )
+    main_loop_calls = _find_cpp_call_sites(
+        source_root,
+        r"\bMainLoop\s*\(\s*\)\s*;",
+    )
+    network_process_calls = _find_cpp_call_sites(
+        source_root,
+        r"\bpNetGame\s*->\s*Process\s*\(\s*\)\s*;",
+    )
+
+    if not main_loop_definitions:
+        raise AuditError("C++ source tree: MainLoop definition was not found")
+    if not network_process_calls:
+        raise AuditError("C++ source tree: no explicit pNetGame->Process() call was found")
+
+    process_calls_main_loop = re.search(
+        r"\bMainLoop\s*\(\s*\)\s*;",
+        _mask_cpp_comments_and_literals(game_process_body),
+    ) is not None
+    if process_calls_main_loop and not any(
+        path.endswith("app/src/main/cpp/samp/game/game.cpp")
+        for path, _line in main_loop_calls
+    ):
+        raise AuditError(
+            "CGame::Process contains MainLoop() but call-site scan did not locate it"
+        )
+
+    call_graph_status = (
+        f"{profile}: MainLoop definitions: {_format_call_sites(main_loop_definitions)}; "
+        f"explicit callers: {_format_call_sites(main_loop_calls)}; "
+        f"pNetGame->Process sites: {_format_call_sites(network_process_calls)}"
+    )
+    if not main_loop_calls:
+        call_graph_status += (
+            "; PENDING: no explicit C++ MainLoop() caller; verify the real frame "
+            "entry at runtime before enabling game-thread callbacks"
+        )
+    if not process_calls_main_loop:
+        call_graph_status += (
+            "; CGame::Process does not directly call MainLoop() in this revision"
+        )
+
     return [
         f"{profile}: RakPeer::Receive -> HandleRPCPacket path confirmed",
         f"{profile}: pre-stock-handler payload seam confirmed",
@@ -263,6 +416,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
         f"{profile}: RPC_WorldVehicleAdd = 164 confirmed",
         f"{profile}: packed NEW_VEHICLE field order confirmed",
         f"{profile}: CNetGame network and teardown order confirmed",
+        call_graph_status,
         (
             f"{profile}: source-only audit; APK fingerprints, runtime thread "
             "identity, and native model behavior remain unverified"
@@ -281,7 +435,8 @@ def main() -> int:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
     for result in results:
-        print(f"PASS: {result}")
+        prefix = "PENDING" if "PENDING:" in result else "PASS"
+        print(f"{prefix}: {result}")
     return 0
 
 
