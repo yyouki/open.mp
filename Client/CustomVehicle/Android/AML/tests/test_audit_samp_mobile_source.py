@@ -89,7 +89,7 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved)
             "app/src/main/cpp/samp/game/game.cpp": r"""
 void CGame::Process()
 {
-    MainLoop();
+    ProcessMainThreadTasks();
 }
 void CGame::InjectHooks()
 {
@@ -153,16 +153,28 @@ class GameThread
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
 
+    def _enable_cgame_process_mainloop(self, root: Path) -> None:
+        path = root / "app/src/main/cpp/samp/game/game.cpp"
+        source = path.read_text(encoding="utf-8")
+        source = source.replace(
+            "void CGame::Process()\\n{\\n    ProcessMainThreadTasks();",
+            "void CGame::Process()\\n{\\n    MainLoop();\\n    ProcessMainThreadTasks();",
+        )
+        path.write_text(source, encoding="utf-8")
+
     def test_pinned_source_contract_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
             self.assertEqual(len(audit_source_tree(root, "GTA-2.11")), 10)
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any("NOT confirmed" in item for item in results))
 
     def test_gta_210_process_redirect_contract_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
+            self._enable_cgame_process_mainloop(root)
             self.assertEqual(len(audit_source_tree(root, "GTA-2.10")), 10)
 
     def test_gta_211_reports_hook_definition_without_startup_wiring(self) -> None:
@@ -170,8 +182,10 @@ class GameThread
             root = Path(temporary)
             self._write_fixture(root)
             results = audit_source_tree(root, "GTA-2.11")
-            self.assertTrue(any("InstallHooks is defined but is not called" in item
-                                for item in results))
+            self.assertTrue(any(
+                "InstallHooks is not called by the audited JNI_OnLoad" in item
+                for item in results
+            ))
 
     def test_gta_211_recognizes_hook_wired_from_startup(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -185,6 +199,17 @@ class GameThread
             results = audit_source_tree(root, "GTA-2.11")
             self.assertTrue(any(
                 "Render2dStuff hook is wired from the audited JNI startup path" in item
+                for item in results
+            ))
+
+    def test_gta_211_alternate_cgame_process_route_is_recognized(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            self._enable_cgame_process_mainloop(root)
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any(
+                "CGame::Process -> MainLoop path is present" in item
                 for item in results
             ))
 
@@ -220,6 +245,7 @@ class GameThread
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
+            self._enable_cgame_process_mainloop(root)
             path = root / "app/src/main/cpp/samp/game/game.cpp"
             path.write_text(path.read_text(encoding="utf-8").replace(
                 'CHook::Redirect("_ZN5CGame7ProcessEv", &CGame::Process);',
