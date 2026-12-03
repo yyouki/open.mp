@@ -11,6 +11,7 @@ namespace custom_vehicle::android
 constexpr std::uint8_t kRpcWorldVehicleAdd = 164u;
 constexpr std::uint8_t kFirstCustomVehicleRpc = 220u;
 constexpr std::uint8_t kLastCustomVehicleRpc = 227u;
+constexpr std::uint8_t kRpcVehicleDownloadCompleted = 227u;
 
 enum class RpcDispatchDisposition : std::uint8_t
 {
@@ -110,7 +111,11 @@ inline RpcDispatchResult dispatchIncomingRpc(
     constexpr std::size_t kRpc164PayloadBytes =
         CUSTOM_VEHICLE_ANDROID_RPC164_PAYLOAD_SIZE;
 
-    if (payload == nullptr || payload_bits == 0u
+    // RPC 227 is defined by open.mp as a zero-payload completion signal.
+    // Its RakPeer path invokes the stock callback in a separate zero-bit branch.
+    const bool is_empty_completion = rpc_id == kRpcVehicleDownloadCompleted;
+    if ((payload_bits == 0u && !is_empty_completion)
+        || (payload_bits != 0u && (is_empty_completion || payload == nullptr))
         || payload_bits > kMaxPayloadBytes * 8u
         || payload_bits % 8u != 0u)
     {

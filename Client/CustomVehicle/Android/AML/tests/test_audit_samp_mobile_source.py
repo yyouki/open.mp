@@ -85,7 +85,7 @@ typedef struct _NEW_VEHICLE
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
-            self.assertEqual(len(audit_source_tree(root, "fixture")), 6)
+            self.assertEqual(len(audit_source_tree(root, "fixture")), 7)
 
     def test_changed_vehicle_rpc_id_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -103,6 +103,18 @@ typedef struct _NEW_VEHICLE
             path = root / "app/src/main/cpp/samp/net/vehiclepool.h"
             path.write_text(path.read_text(encoding="utf-8").replace(
                 "#pragma pack(push, 1)", "#pragma pack(push, 4)"
+            ), encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "fixture")
+
+    def test_missing_zero_payload_rpc_branch_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp"
+            path.write_text(path.read_text(encoding="utf-8").replace(
+                "rpcParms.numberOfBitsOfData == 0",
+                "rpcParms.numberOfBitsOfData != 0",
             ), encoding="utf-8")
             with self.assertRaises(AuditError):
                 audit_source_tree(root, "fixture")

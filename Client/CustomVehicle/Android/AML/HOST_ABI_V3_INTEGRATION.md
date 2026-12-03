@@ -109,6 +109,15 @@ sizes, zero-length replacement results, and malformed RPC 164 sizes as
 `REJECT`. Do not change the RPC 164 bit count to a value inconsistent with the
 replacement byte length.
 
+RPC 227 (`VehicleDownloadCompleted`) is intentionally a zero-payload RPC.
+In the audited `RakPeer::HandleRPCPacket()`, zero-bit RPCs invoke the registered
+stock callback through a separate branch before the payload-copy path. The
+host's pre-handler interception must cover this branch as well as the normal
+payload branch. For RPC 227, invoke ABI v3 with `payload == nullptr` and
+`payload_size == 0`; this is valid and must not be rejected as malformed.
+All other custom vehicle extension RPCs (220-226) require their defined
+non-empty payloads and must still fail closed when empty.
+
 For RPC 164 specifically, use the shared
 `custom_vehicle_adapter_rewrite_stream_in_vehicle()` operation:
 
