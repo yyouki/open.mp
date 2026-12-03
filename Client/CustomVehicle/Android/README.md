@@ -84,6 +84,12 @@ call `hasAsset(type, checksum, expectedSize)` to re-read and verify the file
 from disk. Only then should the host pass `assetPath(type, checksum)` to its
 model loader.
 
+The reusable pre-handler action dispatcher and focused tests are in
+[Android/Host](Host/README.md). It validates ABI v3 callback results, protects
+RPC 164's exact 63-byte replacement contract, and leaves unrelated native RPCs
+untouched. It is a reference component for a concrete client integration; it
+does not itself patch SAMP-Mobile or install RakNet hooks.
+
 ## AML integration track
 
 A standalone, diagnostics-only AML native module now lives in `AML/`. It builds
