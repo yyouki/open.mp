@@ -52,6 +52,13 @@ bytes 2-5 to the compatible base vehicle model ID, preserving every other
 byte. Regression tests check the exact size, little-endian model value,
 in-place operation, and that all non-model bytes remain unchanged.
 
+The Android JNI bridge now exposes the same operation through
+`NativeBridge.rewriteStreamInVehicle(byte[])`. It returns a caller-owned copy
+of the packet and the status/model-ID metadata described below; the original
+Java input array is not modified. This is a portable helper for a host that
+already owns the verified RPC dispatch seam. It does not patch RakNet or
+replace the stock RPC handler itself.
+
 The audited `WorldVehicleAdd(RPCParameters*)` handler reads this structure and
 rejects `iVehicleType` outside 400-611 before calling
 `CVehiclePool::New`. Therefore, a custom ID must be resolved and rewritten
