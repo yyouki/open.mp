@@ -8,6 +8,7 @@ on:
       - "Client/CustomVehicle/Android/AML/tests/test_audit_samp_mobile_source.py"
       - "Client/CustomVehicle/Android/AML/tests/test_audit_android_rpc_interop.py"
       - "Client/CustomVehicle/Android/AML/HOST_ABI_V3_INTEGRATION.md"
+      - "Client/CustomVehicle/Android/AML/ANDROID_CLIENT_AUDIT.md"
       - ".github/workflows/custom-vehicle-samp-mobile-audit.yml"
   pull_request:
     paths:
@@ -16,6 +17,7 @@ on:
       - "Client/CustomVehicle/Android/AML/tools/audit_samp_mobile_source.py"
       - "Client/CustomVehicle/Android/AML/tests/test_audit_samp_mobile_source.py"
       - "Client/CustomVehicle/Android/AML/HOST_ABI_V3_INTEGRATION.md"
+      - "Client/CustomVehicle/Android/AML/ANDROID_CLIENT_AUDIT.md"
       - ".github/workflows/custom-vehicle-samp-mobile-audit.yml"
   workflow_dispatch:
 
