@@ -137,7 +137,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             "RakPeer::HandleRPCPacket: expected both zero-data and payload stock callbacks"
         )
     if re.search(
-        r"if\\s*\\(\\s*rpcParms\\.numberOfBitsOfData\\s*==\\s*0\\s*\\)",
+        r"if\s*\(\s*rpcParms\.numberOfBitsOfData\s*==\s*0\s*\)",
         rpc_body,
     ) is None:
         raise AuditError(
