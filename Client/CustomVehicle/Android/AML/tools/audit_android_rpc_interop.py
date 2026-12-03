@@ -27,6 +27,9 @@ EXPECTED_RPC_TYPES = {
 CUSTOM_RPC_IDS = set(EXPECTED_RPC_TYPES.values())
 STANDARD_ARTWORK_RPC_IDS = {179, 181, 182, 183, 184, 185}
 
+if CUSTOM_RPC_IDS & STANDARD_ARTWORK_RPC_IDS:
+    raise RuntimeError("custom vehicle RPC IDs must not overlap native SA-MP/0.3.DL artwork IDs")
+
 
 class AuditError(RuntimeError):
     """Raised when a required protocol invariant has drifted."""
