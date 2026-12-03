@@ -1,12 +1,23 @@
 #include "custom_vehicle_android_rpc_dispatch.hpp"
 
 #include <array>
-#include <cassert>
+#include <cstdio>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 
 namespace
 {
+#define CHECK(condition) \
+    do \
+    { \
+        if (!(condition)) \
+        { \
+            std::fprintf(stderr, "CHECK failed: %s (%s:%d)\\n", #condition, __FILE__, __LINE__); \
+            std::abort(); \
+        } \
+    } while (false)
+
 using custom_vehicle::android::RpcDispatchDisposition;
 using custom_vehicle::android::dispatchIncomingRpc;
 using custom_vehicle::android::kRpcWorldVehicleAdd;
@@ -34,9 +45,9 @@ std::int32_t testCallback(
     ++state.calls;
     state.last_rpc_id = rpc_id;
     state.last_payload_size = payload_size;
-    assert(payload != nullptr);
-    assert(replacement_payload != nullptr);
-    assert(replacement_size != nullptr);
+    CHECK(payload != nullptr);
+    CHECK(replacement_payload != nullptr);
+    CHECK(replacement_size != nullptr);
 
     *replacement_size = state.replacement_size;
     if (state.action == CUSTOM_VEHICLE_ANDROID_RPC_REPLACE_PAYLOAD
@@ -60,10 +71,10 @@ void testUnrelatedRpcPassesWithoutCallback()
         165u, payload.data(), 8u, testCallback, &state,
         replacement.data(), replacement.size());
 
-    assert(result.disposition == RpcDispatchDisposition::ForwardOriginal);
-    assert(result.payload == payload.data());
-    assert(result.payload_bits == 8u);
-    assert(state.calls == 0u);
+    CHECK(result.disposition == RpcDispatchDisposition::ForwardOriginal);
+    CHECK(result.payload == payload.data());
+    CHECK(result.payload_bits == 8u);
+    CHECK(state.calls == 0u);
 }
 
 void testRpc164PassThrough()
@@ -76,12 +87,12 @@ void testRpc164PassThrough()
         kRpcWorldVehicleAdd, payload.data(), 504u, testCallback, &state,
         replacement.data(), replacement.size());
 
-    assert(result.disposition == RpcDispatchDisposition::ForwardOriginal);
-    assert(result.payload == payload.data());
-    assert(result.payload_size == 63u);
-    assert(result.payload_bits == 504u);
-    assert(state.calls == 1u);
-    assert(state.last_payload_size == 63u);
+    CHECK(result.disposition == RpcDispatchDisposition::ForwardOriginal);
+    CHECK(result.payload == payload.data());
+    CHECK(result.payload_size == 63u);
+    CHECK(result.payload_bits == 504u);
+    CHECK(state.calls == 1u);
+    CHECK(state.last_payload_size == 63u);
 }
 
 void testRpc164Replacement()
@@ -97,13 +108,13 @@ void testRpc164Replacement()
         kRpcWorldVehicleAdd, payload.data(), 504u, testCallback, &state,
         replacement.data(), replacement.size());
 
-    assert(result.disposition == RpcDispatchDisposition::ForwardReplacement);
-    assert(result.payload == replacement.data());
-    assert(result.payload_size == 63u);
-    assert(result.payload_bits == 504u);
-    assert(replacement[0] == 0x5Au);
-    assert(replacement[62] == 0x5Au);
-    assert(payload[0] == 0u);
+    CHECK(result.disposition == RpcDispatchDisposition::ForwardReplacement);
+    CHECK(result.payload == replacement.data());
+    CHECK(result.payload_size == 63u);
+    CHECK(result.payload_bits == 504u);
+    CHECK(replacement[0] == 0x5Au);
+    CHECK(replacement[62] == 0x5Au);
+    CHECK(payload[0] == 0u);
 }
 
 void testMalformedRpc164IsRejectedBeforeCallback()
@@ -115,14 +126,14 @@ void testMalformedRpc164IsRejectedBeforeCallback()
     const auto wrong_length = dispatchIncomingRpc(
         kRpcWorldVehicleAdd, payload.data(), 62u * 8u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(wrong_length.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 0u);
+    CHECK(wrong_length.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
 
     const auto non_byte_aligned = dispatchIncomingRpc(
         kRpcWorldVehicleAdd, payload.data(), 503u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(non_byte_aligned.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 0u);
+    CHECK(non_byte_aligned.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
 }
 
 void testRpc164RequiresFullReplacementCapacityAndSize()
@@ -136,15 +147,15 @@ void testRpc164RequiresFullReplacementCapacityAndSize()
     const auto wrong_size = dispatchIncomingRpc(
         kRpcWorldVehicleAdd, payload.data(), 504u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(wrong_size.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 1u);
+    CHECK(wrong_size.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 1u);
 
     state.calls = 0u;
     const auto insufficient_capacity = dispatchIncomingRpc(
         kRpcWorldVehicleAdd, payload.data(), 504u, testCallback, &state,
         replacement.data(), 62u);
-    assert(insufficient_capacity.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 0u);
+    CHECK(insufficient_capacity.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
 }
 
 void testExtensionConsumeAndReplace()
@@ -157,8 +168,8 @@ void testExtensionConsumeAndReplace()
     const auto consumed = dispatchIncomingRpc(
         220u, payload.data(), 24u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(consumed.disposition == RpcDispatchDisposition::Consume);
-    assert(state.calls == 1u);
+    CHECK(consumed.disposition == RpcDispatchDisposition::Consume);
+    CHECK(state.calls == 1u);
 
     state.action = CUSTOM_VEHICLE_ANDROID_RPC_REPLACE_PAYLOAD;
     state.replacement_size = 2u;
@@ -166,11 +177,11 @@ void testExtensionConsumeAndReplace()
     const auto replaced = dispatchIncomingRpc(
         221u, payload.data(), 24u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(replaced.disposition == RpcDispatchDisposition::ForwardReplacement);
-    assert(replaced.payload == replacement.data());
-    assert(replaced.payload_size == 2u);
-    assert(replaced.payload_bits == 16u);
-    assert(replacement[0] == 0xC3u);
+    CHECK(replaced.disposition == RpcDispatchDisposition::ForwardReplacement);
+    CHECK(replaced.payload == replacement.data());
+    CHECK(replaced.payload_size == 2u);
+    CHECK(replaced.payload_bits == 16u);
+    CHECK(replacement[0] == 0xC3u);
 }
 
 void testExtensionRejectsNonByteAlignedPayload()
@@ -182,8 +193,8 @@ void testExtensionRejectsNonByteAlignedPayload()
     const auto result = dispatchIncomingRpc(
         220u, payload.data(), 23u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(result.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 0u);
+    CHECK(result.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
 }
 
 void testMalformedCallbackResultsAreRejected()
@@ -196,14 +207,29 @@ void testMalformedCallbackResultsAreRejected()
     auto result = dispatchIncomingRpc(
         220u, payload.data(), 16u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(result.disposition == RpcDispatchDisposition::Reject);
+    CHECK(result.disposition == RpcDispatchDisposition::Reject);
 
     state.action = CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH;
     state.replacement_size = 1u;
     result = dispatchIncomingRpc(
         220u, payload.data(), 16u, testCallback, &state,
         replacement.data(), replacement.size());
-    assert(result.disposition == RpcDispatchDisposition::Reject);
+    CHECK(result.disposition == RpcDispatchDisposition::Reject);
+}
+
+void testConsumeRejectsUnexpectedReplacementSize()
+{
+    const std::array<std::uint8_t, 2> payload{{8u, 9u}};
+    std::array<std::uint8_t, 8> replacement{};
+    CallbackState state{};
+    state.action = CUSTOM_VEHICLE_ANDROID_RPC_CONSUME;
+    state.replacement_size = 1u;
+
+    const auto result = dispatchIncomingRpc(
+        220u, payload.data(), 16u, testCallback, &state,
+        replacement.data(), replacement.size());
+    CHECK(result.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 1u);
 }
 
 void testInvalidBufferAndOversizedPayloadAreRejected()
@@ -215,22 +241,22 @@ void testInvalidBufferAndOversizedPayloadAreRejected()
     const auto overlapping = dispatchIncomingRpc(
         220u, payload.data(), 16u, testCallback, &state,
         const_cast<std::uint8_t*>(payload.data()), payload.size());
-    assert(overlapping.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 0u);
+    CHECK(overlapping.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
 
     const auto oversized_capacity = dispatchIncomingRpc(
         220u, payload.data(), 16u, testCallback, &state,
         replacement.data(),
         static_cast<std::size_t>(CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES) + 1u);
-    assert(oversized_capacity.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 0u);
+    CHECK(oversized_capacity.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
 
     const auto oversized_payload = dispatchIncomingRpc(
         220u, payload.data(),
         (static_cast<std::size_t>(CUSTOM_VEHICLE_ANDROID_MAX_RPC_PAYLOAD_BYTES) + 1u) * 8u,
         testCallback, &state, replacement.data(), replacement.size());
-    assert(oversized_payload.disposition == RpcDispatchDisposition::Reject);
-    assert(state.calls == 0u);
+    CHECK(oversized_payload.disposition == RpcDispatchDisposition::Reject);
+    CHECK(state.calls == 0u);
 }
 } // namespace
 
@@ -244,6 +270,7 @@ int main()
     testExtensionConsumeAndReplace();
     testExtensionRejectsNonByteAlignedPayload();
     testMalformedCallbackResultsAreRejected();
+    testConsumeRejectsUnexpectedReplacementSize();
     testInvalidBufferAndOversizedPayloadAreRejected();
     return 0;
 }
