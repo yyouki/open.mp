@@ -46,12 +46,12 @@ bool RakPeer::HandleRPCPacket(const char *data, int length, PlayerID playerId)
 }
 bool RakPeer::RPC(int* uniqueID, const char *data, unsigned int bitLength, PacketPriority priority, PacketReliability reliability, char orderingChannel, PlayerID playerId, bool broadcast, bool shiftTimestamp, NetworkID networkID, RakNet::BitStream *replyFromTarget)
 {
-    rpcIndex=remoteSystemList[sendList[sendListIndex]].rpcMap.GetIndexFromFunctionName(uniqueID);
-    if (rpcIndex!=UNDEFINED_RPC_INDEX) {
-        outgoingBitStream.WriteCompressed(rpcIndex);
-    } else {
-        stringCompressor->EncodeString(uniqueID, 256, &outgoingBitStream);
-    }
+    if (*uniqueID > 256) return false;
+    outgoingBitStream.Write((unsigned char) ID_RPC);
+    outgoingBitStream.Write((BYTE)(*uniqueID));
+    outgoingBitStream.WriteCompressed(bitLength);
+    outgoingBitStream.WriteBits((const unsigned char *) data, bitLength, false);
+    Send(&outgoingBitStream, priority, reliability, orderingChannel, remoteSystemList[sendList[sendListIndex]].playerId, false);
     return true;
 }
 void RakPeer::ProcessMapping(char *data)
