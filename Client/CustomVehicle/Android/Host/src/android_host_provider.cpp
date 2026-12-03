@@ -296,13 +296,23 @@ std::int32_t AndroidHostProvider::registerCallback(
         registration->tick_callback = tick_callback;
         registration->user_data = user_data;
         registrations_.emplace(handle, registration);
-        if (kind == CallbackKind::Rpc)
+        try
         {
-            rpc_registrations_.emplace(rpc_id, handle);
+            if (kind == CallbackKind::Rpc)
+            {
+                rpc_registrations_.emplace(rpc_id, handle);
+            }
+            else
+            {
+                game_registrations_.emplace(handle, registration);
+            }
         }
-        else
+        catch (...)
         {
-            game_registrations_.emplace(handle, registration);
+            registrations_.erase(handle);
+            rpc_registrations_.erase(rpc_id);
+            game_registrations_.erase(handle);
+            throw;
         }
         *registration_handle = handle;
         return CUSTOM_VEHICLE_ANDROID_HOST_OK;
