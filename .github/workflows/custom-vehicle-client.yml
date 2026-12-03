@@ -111,3 +111,19 @@ jobs:
 
       - name: Build Android shared core
         run: cmake --build "build/android-${{ matrix.abi }}" --config Release --parallel 2
+
+      - name: Configure Android ABI v3 host provider
+        run: >-
+          cmake -S Client/CustomVehicle/Android/Host
+          -B "build/android-host-${{ matrix.abi }}"
+          -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          -DANDROID_ABI="${{ matrix.abi }}"
+          -DANDROID_PLATFORM=android-24
+          -DBUILD_TESTING=OFF
+          -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Android ABI v3 host provider
+        run: >-
+          cmake --build "build/android-host-${{ matrix.abi }}"
+          --target custom_vehicle_android_host_provider
+          --config Release --parallel 2
