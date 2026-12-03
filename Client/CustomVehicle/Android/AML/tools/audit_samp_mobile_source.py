@@ -136,6 +136,13 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
         raise AuditError(
             "RakPeer::HandleRPCPacket: expected both zero-data and payload stock callbacks"
         )
+    if re.search(
+        r"if\\s*\\(\\s*rpcParms\\.numberOfBitsOfData\\s*==\\s*0\\s*\\)",
+        rpc_body,
+    ) is None:
+        raise AuditError(
+            "RakPeer::HandleRPCPacket: zero-payload RPC callback branch has changed"
+        )
     input_assignment = compact_rpc.find("rpcParms.input=userData;")
     if input_assignment < 0 or input_assignment >= callback_positions[-1]:
         raise AuditError(
@@ -252,6 +259,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
     return [
         f"{profile}: RakPeer::Receive -> HandleRPCPacket path confirmed",
         f"{profile}: pre-stock-handler payload seam confirmed",
+        f"{profile}: zero-payload RPC callback branch confirmed (required by RPC 227)",
         f"{profile}: RPC_WorldVehicleAdd = 164 confirmed",
         f"{profile}: packed NEW_VEHICLE field order confirmed",
         f"{profile}: CNetGame network and teardown order confirmed",
