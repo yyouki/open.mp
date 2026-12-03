@@ -47,13 +47,26 @@ The host constructs `NativeBridge` with:
   then performs HTTP and file I/O on a worker thread.
 - An app-private cache directory.
 
-The host forwards incoming RPC IDs and exact payload bytes to
+The host forwards incoming extension RPC IDs and exact payload bytes to
 `handleServerRpc`. A return value of 1 means consume the RPC, 0 means forward
 it to the original client, and -1 means invalid input. The extension uses RPC
-220-227; native SA-MP artwork RPCs 179 and 181-189 are passed through untouched. For completed downloads,
-the host passes the bytes to `completeAsset`; JNI stores the verified file in
-the native cache before the adapter sends vehicle finish RPC 226 with the
-asset type byte and the four-byte little-endian CRC32 checksum.
+220-227; native SA-MP artwork RPCs 179 and 181-189 are passed through untouched.
+
+For vehicle stream-in RPC 164, call `rewriteStreamInVehicle` at the verified
+pre-handler dispatch point. It accepts only the exact 63-byte payload and
+returns a `StreamInVehicleRewrite`: status 0 means the packet is a stock
+vehicle and the payload remains unchanged; status 1 means a registered custom
+model is ready; status 2 means its assets are still pending; null means
+malformed or unknown data. For status 1 or 2, forward the returned copied
+payload to the original RPC 164 handler. The rewrite changes only the 32-bit
+model ID at byte offset 2 to the compatible base model ID. It does not install
+the hook or invoke the stock handler; the multiplayer client must do both at
+its verified dispatch point.
+
+For completed downloads, the host passes the bytes to `completeAsset`; JNI
+stores the verified file in the native cache before the adapter sends vehicle
+finish RPC 226 with the asset type byte and the four-byte little-endian CRC32
+checksum.
 
 The downloader must call `retryActiveAsset` after its own timeout/backoff
 policy. Before `close()`, the host must stop and join every worker that could
@@ -99,11 +112,18 @@ vehicle model-info registration, collision setup, or vehicle mutation.
 Loading an AML mod into standalone GTA SA does not by itself provide the
 multiplayer RPC hooks required by an SA-MP/open.mp client.
 
-The next Android milestone is to select and audit one concrete Android
-multiplayer client and exact game APK/build for each target ABI. Its library
-fingerprint, RPC dispatch points, game-thread scheduler, RenderWare loader, and
-model-info layouts must be independently verified before any game hooks or
-memory mutation are added.
+The SAMP-Mobile source audit now identifies the pre-handler dispatch
+point in `RakPeer::HandleRPCPacket()` and the exact 63-byte RPC 164 payload.
+See [the ABI v3 integration audit](AML/HOST_ABI_V3_INTEGRATION.md) for the
+source-level insertion plan, replacement semantics, thread requirements, and
+shutdown order. This remains a plan for a client-side provider, not an
+implemented or runtime-tested host export.
+
+The next Android milestone is to implement ABI v3 in a concrete Android
+multiplayer client and audit the exact installed APK/native library for each
+target ABI. Its library fingerprint, game-thread scheduler, RenderWare loader,
+and model-info layouts must be independently verified before any game hooks
+or memory mutation are enabled.
 
 ## What this does not provide
 

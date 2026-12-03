@@ -71,6 +71,41 @@ not yet export this host API. Consequently the plugin logs diagnostics only:
 it does not register RPC or tick callbacks, hook the game, register models,
 read/write game structures, or change vehicles.
 
+## Confirmed RPC 164 integration seam
+
+The reviewed SAMP-Mobile source provides a concrete location for ABI v3
+dispatch. In both reviewed revisions:
+
+- `SAMPRPC.cpp` assigns numeric ID 164 to `RPC_WorldVehicleAdd`.
+- `RakPeer::Receive()` routes incoming `ID_RPC` packets into
+  `HandleRPCPacket()`. The source explicitly states that RPC callbacks run on
+  the user thread rather than the network update thread.
+- `HandleRPCPacket()` resolves the `RPCNode`, copies the payload into
+  `RPCParameters::input`, and then calls the registered stock function.
+  `RPCNode::uniqueIdentifier` contains the numeric RPC identifier.
+- `vehiclepool.h` defines a packed 63-byte `NEW_VEHICLE`; its 32-bit
+  `iVehicleType` field starts at byte offset 2.
+- `WorldVehicleAdd()` validates that model field as 400-611 before adding the
+  vehicle to the client pool.
+
+Therefore the best source-level integration point is immediately before the
+stock function call in `HandleRPCPacket()`, after the RPC node and copied
+payload are available. The host can dispatch ABI v3 using the numeric RPC ID
+and byte-aligned payload, then preserve the stock function for
+`PASS_THROUGH` or invoke it with the same-size rewritten buffer for
+`REPLACE_PAYLOAD`. This avoids replacing the built-in RPC 164 handler.
+
+The shared vehicle rewrite helper already changes only bytes 2-5 of the
+63-byte RPC 164 payload to the manifest's compatible base model ID. The full
+callback contract, action mapping, bit-length checks, host-buffer lifetime,
+and client shutdown ordering are recorded in
+[HOST_ABI_V3_INTEGRATION.md](HOST_ABI_V3_INTEGRATION.md).
+
+This is a source-level integration plan, not a committed SAMP-Mobile patch.
+The host ABI export, callback dispatch, game-thread identity, installed APK
+fingerprints, and Android model/rendering backend still require implementation
+and runtime verification.
+
 ## AML profile distinction
 
 The pinned AML Plugin SDK build in this repository documents these profiles:

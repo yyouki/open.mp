@@ -155,19 +155,21 @@ The Android NDK matrix then builds the plugin for AML32 and AML64.
 
 ## Next required milestones
 
-The next host-side work belongs in a concrete SAMP-Mobile source build:
+The next host-side work belongs in a concrete SAMP-Mobile source build.
+The audited RPC 164 insertion point and its exact 63-byte payload contract are
+documented in [HOST_ABI_V3_INTEGRATION.md](HOST_ABI_V3_INTEGRATION.md).
 
 1. Export ABI v3 from `libsamp.so` with explicit default visibility and a
    stable host-context lifetime.
-2. Implement RPC dispatch and outgoing RPC queueing at the existing RakNet
-   boundary without replacing stock handlers; honour PASS_THROUGH, CONSUME,
-   REPLACE_PAYLOAD, and REJECT exactly, including the RPC 164 output buffer.
-3. Provide a game-thread callback and guarantee that unregister drains
-   in-flight work.
+2. Add the dispatcher immediately before the stock RPC callback in
+   `RakPeer::HandleRPCPacket()`; preserve the original handler for
+   PASS_THROUGH and valid REPLACE_PAYLOAD results.
+3. Implement outgoing RPC queueing and a positively verified game-thread
+   callback. Guarantee that unregister drains in-flight callbacks.
 4. Fingerprint the actual installed APK/native libraries and add an explicit
    allowlist for the exact application, client version, ABI, and game build.
-5. Audit Android model-info, TXD, collision, RenderWare, and vehicle-pool
-   layouts separately for every supported binary.
+5. Audit Android model-info, TXD, collision, RenderWare, streaming, and
+   vehicle-pool layouts separately for every supported binary.
 
 Until those steps are complete, do not register callbacks or enable native
 model operations. Unknown builds must remain unsupported rather than

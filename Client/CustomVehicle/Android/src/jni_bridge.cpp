@@ -2,7 +2,9 @@
 
 #include <custom_vehicle/asset_cache.hpp>
 #include <custom_vehicle/bridge.h>
+#include <custom_vehicle/protocol.hpp>
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -690,6 +692,101 @@ Java_org_openmp_customvehicle_NativeBridge_nativeRetryActiveAsset(JNIEnv*, jclas
 	AndroidBridgeContext* context = fromHandle(handle);
 	return context != nullptr && custom_vehicle_adapter_retry_active_asset(context->adapter) != 0
 		? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_openmp_customvehicle_NativeBridge_nativeRewriteStreamInVehicle(
+	JNIEnv* env,
+	jclass,
+	jlong handle,
+	jbyteArray payload,
+	jbyteArray output,
+	jintArray modelIds)
+{
+	AndroidBridgeContext* context = fromHandle(handle);
+	if (context == nullptr || env == nullptr || payload == nullptr
+		|| output == nullptr || modelIds == nullptr)
+	{
+		return -1;
+	}
+
+	const jsize payloadLength = env->GetArrayLength(payload);
+	const jsize outputLength = env->GetArrayLength(output);
+	const jsize modelIdCount = env->GetArrayLength(modelIds);
+	if (clearJavaException(env)
+		|| payloadLength != static_cast<jsize>(custom_vehicle::protocol::StreamInVehicleWireSize)
+		|| outputLength != payloadLength || modelIdCount < 2)
+	{
+		return -1;
+	}
+
+	try
+	{
+		std::array<std::uint8_t, custom_vehicle::protocol::StreamInVehicleWireSize> input {};
+		std::array<std::uint8_t, custom_vehicle::protocol::StreamInVehicleWireSize> rewritten {};
+		env->GetByteArrayRegion(
+			payload,
+			0,
+			payloadLength,
+			reinterpret_cast<jbyte*>(input.data()));
+		if (clearJavaException(env))
+		{
+			return -1;
+		}
+
+		std::size_t rewrittenSize = 0;
+		std::int32_t customModelId = -1;
+		std::int32_t baseModelId = -1;
+		const std::int32_t status = custom_vehicle_adapter_rewrite_stream_in_vehicle(
+			context->adapter,
+			input.data(),
+			input.size(),
+			rewritten.data(),
+			rewritten.size(),
+			&rewrittenSize,
+			&customModelId,
+			&baseModelId);
+
+		if (status < 0 || status > 2)
+		{
+			return -1;
+		}
+		if (status == 0)
+		{
+			return 0; // The Java wrapper keeps the unchanged input copy.
+		}
+		if (rewrittenSize != rewritten.size())
+		{
+			return -1;
+		}
+
+		env->SetByteArrayRegion(
+			output,
+			0,
+			payloadLength,
+			reinterpret_cast<const jbyte*>(rewritten.data()));
+		if (clearJavaException(env))
+		{
+			return -1;
+		}
+
+		const jint ids[] = {
+			static_cast<jint>(customModelId),
+			static_cast<jint>(baseModelId)
+		};
+		env->SetIntArrayRegion(modelIds, 0, 2, ids);
+		if (clearJavaException(env))
+		{
+			return -1;
+		}
+
+		return static_cast<jint>(status);
+	}
+	catch (...)
+	{
+		clearJavaException(env);
+		return -1;
+	}
 }
 
 JNIEXPORT jlongArray JNICALL

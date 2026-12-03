@@ -27,6 +27,29 @@ public final class NativeBridge implements AutoCloseable {
         boolean beginDownload(int assetType, long checksum, long expectedSize, String url);
     }
 
+    /** Result of preparing a server RPC 164 vehicle payload for the stock handler. */
+    public static final class StreamInVehicleRewrite {
+        /** 0=stock vehicle, 1=custom model ready, 2=custom model assets pending. */
+        public final int status;
+        /** Original server model ID; -1 for a stock vehicle. */
+        public final int customModelId;
+        /** Compatible stock vehicle model ID; -1 for a stock vehicle. */
+        public final int baseModelId;
+        /** A caller-owned copy of the 63-byte vehicle payload. */
+        public final byte[] payload;
+
+        private StreamInVehicleRewrite(int status, int customModelId, int baseModelId, byte[] payload) {
+            this.status = status;
+            this.customModelId = customModelId;
+            this.baseModelId = baseModelId;
+            this.payload = payload;
+        }
+
+        public boolean isCustomVehicle() {
+            return status == 1 || status == 2;
+        }
+    }
+
     private long handle;
     private final String cacheDirectory;
 
@@ -101,6 +124,35 @@ public final class NativeBridge implements AutoCloseable {
     }
 
     /**
+     * Prepares an exact 63-byte server RPC 164 payload for the stock vehicle handler.
+     * Returns null for malformed or unknown custom models. Status is 0 for a stock
+     * vehicle, 1 for a registered custom model whose DFF/TXD assets are ready, or
+     * 2 for a registered custom model whose assets are still pending.
+     *
+     * For a custom model, only bytes 2-5 of the copied payload are rewritten to
+     * the compatible base model ID. The input array is never modified. This method
+     * does not install an RPC hook or call the stock handler; the multiplayer host
+     * must apply the returned payload at its verified pre-handler dispatch point.
+     */
+    public synchronized StreamInVehicleRewrite rewriteStreamInVehicle(byte[] payload) {
+        Objects.requireNonNull(payload, "payload");
+        if (handle == 0 || payload.length != 63) {
+            return null;
+        }
+
+        byte[] rewrittenPayload = payload.clone(); // Keep the caller's packet immutable.
+        int[] modelIds = new int[] {-1, -1};
+        int status = nativeRewriteStreamInVehicle(handle, payload, rewrittenPayload, modelIds);
+        if (status < 0 || status > 2) {
+            return null;
+        }
+        if (status == 0) {
+            return new StreamInVehicleRewrite(0, -1, -1, rewrittenPayload);
+        }
+        return new StreamInVehicleRewrite(status, modelIds[0], modelIds[1], rewrittenPayload);
+    }
+
+    /**
      * Returns the model fields in this order:
      * poolId, modelCount, type, virtualWorld, baseId, newId,
      * dffChecksum, txdChecksum, dffSize, txdSize, timeOn, timeOff.
@@ -152,6 +204,8 @@ public final class NativeBridge implements AutoCloseable {
     private static native void nativeEndConnection(long handle);
     private static native int nativeHandleServerRpc(long handle, int rpcId, byte[] payload);
     private static native long[] nativeDecodeStreamInVehicle(long handle, byte[] payload);
+    private static native int nativeRewriteStreamInVehicle(
+            long handle, byte[] payload, byte[] output, int[] modelIds);
     private static native boolean nativeCompleteAsset(
             long handle, int assetType, long checksum, long expectedSize, byte[] data);
     private static native boolean nativeHasAsset(
