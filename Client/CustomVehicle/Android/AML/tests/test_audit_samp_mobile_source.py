@@ -190,7 +190,7 @@ class GameThread
                 "CGame::StartGame calls InstallHooks" in item
                 and "no direct StartGame() callsite" in item
                 and "NOT confirmed" in item
-
+                for item in results
             ))
 
     def test_gta_211_comment_only_hook_call_is_not_startup_wiring(self) -> None:
