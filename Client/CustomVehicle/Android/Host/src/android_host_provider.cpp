@@ -585,7 +585,12 @@ std::int32_t AndroidHostProvider::shutdown() noexcept
             const std::int32_t result = cancelAssetDownloadImpl(handle, true);
             if (result != CUSTOM_VEHICLE_ANDROID_HOST_OK)
             {
-                cancellation_failed = true;
+                std::lock_guard<std::mutex> lock(mutex_);
+                // A completion callback may have won the race against cancellation.
+                if (downloads_.find(handle) != downloads_.end())
+                {
+                    cancellation_failed = true;
+                }
             }
         }
 
