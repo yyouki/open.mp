@@ -80,10 +80,6 @@ void MainLoop()
 {
     if (pNetGame) pNetGame->Process();
 }
-void runFrame()
-{
-    MainLoop();
-}
 // MainLoop(); pNetGame->Process();
 const char* decoy = "MainLoop(); pNetGame->Process();";
 """,
