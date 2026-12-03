@@ -19,6 +19,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  android-java-api:
+    name: Android Java bridge API
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Compile Java bridge API (Java 8 compatibility)
+        run: |
+          mkdir -p "$RUNNER_TEMP/custom-vehicle-java"
+          javac --release 8 -Werror \
+            -d "$RUNNER_TEMP/custom-vehicle-java" \
+            Client/CustomVehicle/Android/java/org/openmp/customvehicle/NativeBridge.java
+
   host-build:
     name: Shared core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
