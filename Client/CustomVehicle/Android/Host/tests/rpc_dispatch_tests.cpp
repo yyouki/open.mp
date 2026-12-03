@@ -206,13 +206,23 @@ void testRpc227ZeroLengthCompletionCanBeConsumed()
     // RPC 227 is intentionally empty; a null borrowed input is valid here.
     std::array<std::uint8_t, 1> replacement{};
     CallbackState state{};
-    state.action = CUSTOM_VEHICLE_ANDROID_RPC_CONSUME;
 
-    const auto result = dispatchIncomingRpc(
+    const auto pass_through = dispatchIncomingRpc(
+        227u, nullptr, 0u, testCallback, &state,
+        replacement.data(), replacement.size());
+    CHECK(pass_through.disposition == RpcDispatchDisposition::ForwardOriginal);
+    CHECK(pass_through.payload == nullptr);
+    CHECK(pass_through.payload_size == 0u);
+    CHECK(pass_through.payload_bits == 0u);
+    CHECK(state.calls == 1u);
+
+    state.calls = 0u;
+    state.action = CUSTOM_VEHICLE_ANDROID_RPC_CONSUME;
+    const auto consumed = dispatchIncomingRpc(
         227u, nullptr, 0u, testCallback, &state,
         replacement.data(), replacement.size());
 
-    CHECK(result.disposition == RpcDispatchDisposition::Consume);
+    CHECK(consumed.disposition == RpcDispatchDisposition::Consume);
     CHECK(state.calls == 1u);
     CHECK(state.last_rpc_id == 227u);
     CHECK(state.last_payload_size == 0u);
