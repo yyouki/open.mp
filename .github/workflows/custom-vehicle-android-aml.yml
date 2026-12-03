@@ -50,6 +50,10 @@ jobs:
             Client/CustomVehicle/Android/AML/tests/host_api_probe_check.cpp \
             -o "$RUNNER_TEMP/custom-vehicle-host-api-probe-check"
           "$RUNNER_TEMP/custom-vehicle-host-api-probe-check"
+          cc -std=c11 -Wall -Wextra -Werror \
+            -IClient/CustomVehicle/Android/AML/include \
+            -c Client/CustomVehicle/Android/AML/tests/host_api_c_compatibility_check.c \
+            -o "$RUNNER_TEMP/custom-vehicle-host-api-c-compatibility-check.o"
 
       - name: Checkout pinned AML source
         uses: actions/checkout@v4
