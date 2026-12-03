@@ -1,11 +1,6 @@
 #include "custom_vehicle_android_host_provider.hpp"
 
-#include <algorithm>
-#include <array>
 #include <cstring>
-#include <limits>
-#include <new>
-#include <utility>
 #include <vector>
 
 namespace
@@ -594,7 +589,7 @@ std::int32_t AndroidHostProvider::shutdown() noexcept
             }
         }
 
-            std::unique_lock<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (cancellation_failed)
         {
             return CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
