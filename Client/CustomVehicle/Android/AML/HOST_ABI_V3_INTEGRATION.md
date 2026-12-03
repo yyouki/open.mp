@@ -202,18 +202,28 @@ pointer. A pre-handler dispatch hook alone cannot receive an extension RPC
 that the client has not registered: the packet is rejected as unregistered
 before the hook's intended callback path.
 
-The RakNet transport also maintains a per-connection remote RPC mapping.
-Outgoing calls resolve their identifier through that remote map, populated
-from \`ID_RPC_MAPPING\`. The concrete backend must use the client's
-\`RakClientInterface::RPC()\` BitStream overload on the normal RPC path; it
-must not send an RPC payload as an unframed raw \`Send()\` packet. The server
-must advertise the matching extension mappings before the client sends
-RPC 221 or any of 223, 224, and 226.
+For the audited SAMP-Mobile revisions, the live \`RakPeer::RPC()\`
+implementation serializes \`*uniqueID\` directly as the one-byte RPC ID,
+followed by the compressed payload bit count and payload bytes. It uses the
+normal \`RakClientInterface::RPC()\` BitStream path; the legacy
+\`HandleBufferedRPC()\` code containing a per-connection map lookup is inside
+a commented-out block and is not the active outbound serializer. Therefore,
+the current source does **not** require the server to advertise an additional
+per-connection \`ID_RPC_MAPPING\` entry for custom RPC IDs 220–227.
+
+The client still needs local entries for all eight custom IDs. Incoming
+\`HandleRPCPacket()\` resolves the one-byte ID through its local \`RPCMap\`
+before it invokes the registered callback. If an extension ID is not
+registered, the packet is rejected before the ABI v3 pre-handler dispatch
+can process it. The concrete client patch must therefore register and
+unregister the eight extension identifiers symmetrically, preserve the
+stock RPC 164 registration, and call the existing typed RPC serializer for
+outgoing extension traffic rather than crafting an unframed \`Send()\` packet.
 
 The cross-repository check is automated by
 \`AML/tools/audit_android_rpc_interop.py\`. It compares the server's exact
-220–227 declarations to the client source, checks the local and per-connection
-RakNet mapping paths, and reports the missing SAMP-Mobile extension
-registrations as **PENDING** until all eight are installed and unregistered
-symmetrically. It does not change upstream SAMP-Mobile or claim runtime
-interoperability.
+220–227 declarations to the client source, verifies local numeric RPC lookup
+and direct one-byte outbound serialization, and reports the missing
+SAMP-Mobile extension registrations as **PENDING** until all eight are
+registered and unregistered symmetrically. It does not change upstream
+SAMP-Mobile or claim runtime interoperability.
