@@ -108,32 +108,39 @@ and runtime verification.
 
 ## Candidate frame-loop entry points
 
-The source audit now follows the network receive path back to the candidate
-frame loop instead of inferring thread identity from the RakNet "user thread"
-comment:
+The source audit follows the network receive path back to the startup code,
+not just to hook definitions:
 
-- **GTA-2.10:** `CGame::InjectHooks()` redirects the engine's
-  `CGame::Process()` to the candidate implementation. `CGame::Process()`
-  calls `MainLoop()`, and `MainLoop()` calls `pNetGame->Process()`.
-- **GTA-2.11:** `InstallHooks()` installs `Render2dStuff_hook()` on the
-  engine's `Render2dStuff`; that hook calls the original function and then
-  `MainLoop()`. The Java `GameThread.ExecutorThread` calls
-  `GameNative.implOnDrawFrame()` from `guardedRun()`.
+- **GTA-2.10:** `JNI_OnLoad()` calls `InstallSpecialHooks()`, which calls
+  `InjectHooks()`, which calls `CGame::InjectHooks()`. That redirects the
+  engine's `CGame::Process()`. The candidate implementation calls
+  `MainLoop()`, and `MainLoop()` calls `pNetGame->Process()`. This is a
+  complete source-level route to the RakNet receive loop.
+- **GTA-2.11:** the startup chain installs `CGame::InjectHooks()`, but
+  `CGame::Process()` does not call `MainLoop()` in the pinned revision.
+  `game/hooks.cpp` defines `InstallHooks()`, which registers
+  `Render2dStuff_hook()`; the hook would call `MainLoop()`. However,
+  `JNI_OnLoad() -> InstallSpecialHooks()` does not call `InstallHooks()`.
+  The hook definition is therefore present but **not proven to be installed
+  from the audited startup path**. The live network tick is not confirmed for
+  this snapshot.
+- The Java `GameThread.ExecutorThread` calls
+  `GameNative.implOnDrawFrame()` inside its exit-controlled loop. Its native
+  implementation is supplied by a prebuilt `Game` library and is not in the
+  reviewed source tree. This call does not prove the Render2d hook is active
+  or that the RakNet RPC callback shares that thread.
 
-This identifies the visible source-level frame-loop sites for each candidate.
-However, GTA-2.11's `GameNative.implOnDrawFrame()` implementation is provided
-by a prebuilt `Game` native library and is not included in the source tree.
-Neither source audit proves the runtime thread ID of the loaded binary, its
-stability during lifecycle transitions, or equality between the frame hook
-and RPC callback threads. The audit checks these source contracts only.
+These are source-level findings only. They do not prove runtime thread IDs,
+lifecycle stability, installed APK fingerprints, or native vehicle-model
+behavior. To progress GTA-2.11, a concrete client fork must either connect
+`InstallHooks()` to its actual startup path or establish a different active
+`MainLoop()` caller. Then instrument the frame and RPC callback in the built
+client and compare thread IDs across connect, disconnect, pause, and resume.
 
-Before implementing or enabling `runGameThreadCallbacks`, instrument the
-actual target build at the frame hook and RPC callback, compare thread IDs
-across connect/disconnect/pause/resume, and confirm that model mutation is
-performed only on the verified game thread. Keep Android diagnostics-only
-until this is verified and exact APK/native-library fingerprints are
-reviewed and allowlisted.
-
+Keep Android diagnostics-only until the active network loop, runtime thread
+identity, exact APK/native-library fingerprints, and model/rendering layouts
+are independently verified.
+ 
 ## AML profile distinction
 
 The pinned AML Plugin SDK build in this repository documents these profiles:
