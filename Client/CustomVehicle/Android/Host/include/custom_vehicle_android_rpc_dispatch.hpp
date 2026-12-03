@@ -66,7 +66,7 @@ inline RpcDispatchResult forwardOriginal(
     return {
         RpcDispatchDisposition::ForwardOriginal,
         payload,
-        payload_bits / 8u,
+        payload_bits / 8u + (payload_bits % 8u == 0u ? 0u : 1u),
         payload_bits
     };
 }
