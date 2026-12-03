@@ -16,7 +16,8 @@ enum class RpcDispatchDisposition : std::uint8_t
 {
     ForwardOriginal,
     ForwardReplacement,
-    Suppress
+    Consume,
+    Reject
 };
 
 /*
@@ -70,9 +71,14 @@ inline RpcDispatchResult forwardOriginal(
     };
 }
 
-inline RpcDispatchResult suppressRpc() noexcept
+inline RpcDispatchResult consumeRpc() noexcept
 {
-    return {RpcDispatchDisposition::Suppress, nullptr, 0u, 0u};
+    return {RpcDispatchDisposition::Consume, nullptr, 0u, 0u};
+}
+
+inline RpcDispatchResult rejectRpc() noexcept
+{
+    return {RpcDispatchDisposition::Reject, nullptr, 0u, 0u};
 }
 
 /*
@@ -108,13 +114,13 @@ inline RpcDispatchResult dispatchIncomingRpc(
         || payload_bits > kMaxPayloadBytes * 8u
         || payload_bits % 8u != 0u)
     {
-        return suppressRpc();
+        return rejectRpc();
     }
 
     const std::size_t payload_size = payload_bits / 8u;
     if (rpc_id == kRpcWorldVehicleAdd && payload_size != kRpc164PayloadBytes)
     {
-        return suppressRpc();
+        return rejectRpc();
     }
 
     if (replacement_payload == nullptr || replacement_capacity == 0u
@@ -124,7 +130,7 @@ inline RpcDispatchResult dispatchIncomingRpc(
         || rangesOverlap(
             payload, payload_size, replacement_payload, replacement_capacity))
     {
-        return suppressRpc();
+        return rejectRpc();
     }
 
     std::size_t replacement_size = 0u;
@@ -142,11 +148,13 @@ inline RpcDispatchResult dispatchIncomingRpc(
         case CUSTOM_VEHICLE_ANDROID_RPC_PASS_THROUGH:
             return replacement_size == 0u
                 ? forwardOriginal(payload, payload_bits)
-                : suppressRpc();
+                : rejectRpc();
 
         case CUSTOM_VEHICLE_ANDROID_RPC_CONSUME:
+            return replacement_size == 0u ? consumeRpc() : rejectRpc();
+
         case CUSTOM_VEHICLE_ANDROID_RPC_REJECT:
-            return replacement_size == 0u ? suppressRpc() : suppressRpc();
+            return rejectRpc();
 
         case CUSTOM_VEHICLE_ANDROID_RPC_REPLACE_PAYLOAD:
             if (replacement_size == 0u
@@ -155,7 +163,7 @@ inline RpcDispatchResult dispatchIncomingRpc(
                 || (rpc_id == kRpcWorldVehicleAdd
                     && replacement_size != kRpc164PayloadBytes))
             {
-                return suppressRpc();
+                return rejectRpc();
             }
 
             return {
@@ -167,7 +175,7 @@ inline RpcDispatchResult dispatchIncomingRpc(
 
         default:
             // Unknown callback actions are never forwarded to the stock handler.
-            return suppressRpc();
+            return rejectRpc();
     }
 }
 } // namespace custom_vehicle::android
