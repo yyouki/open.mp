@@ -168,26 +168,53 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
 
     struct_body = vehicle_match.group("body")
     field_matches = re.findall(
-        r"^\s*[A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)?\s+([A-Za-z_]\w*)"
+        r"^\s*([A-Za-z_]\w*)\s+([A-Za-z_]\w*)"
         r"(?:\s*\[\s*(\d+)\s*\])?\s*;",
         struct_body,
         flags=re.MULTILINE,
     )
-    fields = [name for name, _ in field_matches]
-    expected_fields = [
-        "VehicleID", "iVehicleType", "vecPos", "fRotation",
-        "byteInteriorColor1", "byteInreriorColor2", "fHealth", "byteInterior",
-        "dwDoorDamageStatus", "dwPanelDamageStatus", "byteLightDamageStatus",
-        "byteTireDamageStatus", "byteAddSiren", "byteModSlots", "bytePaintJob",
-        "iBodyColor1", "iBodyColor2",
+    expected_declarations = [
+        ("VEHICLEID", "VehicleID", ""),
+        ("int", "iVehicleType", ""),
+        ("CVector", "vecPos", ""),
+        ("float", "fRotation", ""),
+        ("uint8_t", "byteInteriorColor1", ""),
+        ("uint8_t", "byteInreriorColor2", ""),
+        ("float", "fHealth", ""),
+        ("uint8_t", "byteInterior", ""),
+        ("uint32_t", "dwDoorDamageStatus", ""),
+        ("uint32_t", "dwPanelDamageStatus", ""),
+        ("uint8_t", "byteLightDamageStatus", ""),
+        ("uint8_t", "byteTireDamageStatus", ""),
+        ("uint8_t", "byteAddSiren", ""),
+        ("uint8_t", "byteModSlots", "14"),
+        ("uint8_t", "bytePaintJob", ""),
+        ("int", "iBodyColor1", ""),
+        ("int", "iBodyColor2", ""),
     ]
-    if fields != expected_fields:
+    if field_matches != expected_declarations:
         raise AuditError(
-            "vehiclepool.h: NEW_VEHICLE field order changed: "
-            f"expected {expected_fields}, found {fields}"
+            "vehiclepool.h: NEW_VEHICLE declarations changed: "
+            f"expected {expected_declarations}, found {field_matches}"
         )
-    if re.search(r"\bbyteModSlots\s*\[\s*14\s*\]", struct_body) is None:
-        raise AuditError("vehiclepool.h: NEW_VEHICLE must contain exactly 14 mod slots")
+
+    # These exact types have fixed widths in the audited Android NDK ABIs.
+    field_widths = {
+        "VEHICLEID": 2,
+        "int": 4,
+        "CVector": 12,
+        "float": 4,
+        "uint8_t": 1,
+        "uint32_t": 4,
+    }
+    computed_size = sum(
+        field_widths[field_type] * (int(array_size) if array_size else 1)
+        for field_type, _name, array_size in field_matches
+    )
+    if computed_size != 63:
+        raise AuditError(
+            f"vehiclepool.h: NEW_VEHICLE must be 63 bytes, computed {computed_size}"
+        )
 
     destructor = extract_function(
         netgame,
