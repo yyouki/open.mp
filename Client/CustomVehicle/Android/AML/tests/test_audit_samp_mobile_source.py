@@ -6,7 +6,13 @@ from pathlib import Path
 # Import the audit tool from its sibling tools directory.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from audit_samp_mobile_source import (\n    AuditError,\n    _find_cpp_call_sites,\n    _mask_cpp_comments_and_literals,\n    audit_source_tree,\n    extract_function,\n)
+from audit_samp_mobile_source import (
+    AuditError,
+    _find_cpp_call_sites,
+    _mask_cpp_comments_and_literals,
+    audit_source_tree,
+    extract_function,
+)
 
 
 class SampMobileSourceAuditTests(unittest.TestCase):
