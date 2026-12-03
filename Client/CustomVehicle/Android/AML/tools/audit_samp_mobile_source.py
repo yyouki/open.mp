@@ -115,9 +115,14 @@ def _require_in_order(text: str, tokens: Iterable[str], label: str) -> None:
         cursor = position
 
 
+def _strip_cpp_comments(source: str) -> str:
+    """Remove C++ comments while preserving string and character literals."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.DOTALL)
+
+
 def _has_direct_call(body: str, function_name: str) -> bool:
     """Check for a direct zero-argument call while ignoring C++ comments."""
-    code_only = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.DOTALL)
+    code_only = _strip_cpp_comments(body)
     pattern = rf"\b{re.escape(function_name)}\s*\(\s*\)\s*;"
     return re.search(pattern, code_only) is not None
 
@@ -362,7 +367,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
             "CGame::InjectHooks",
         )
-        compact_inject = re.sub(r"\s+", "", inject_game_hooks)
+        compact_inject = re.sub(r"\s+", "", _strip_cpp_comments(inject_game_hooks))
         if (
             'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
             not in compact_inject
@@ -391,7 +396,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             r"\bvoid\s+InstallHooks\s*\(\s*\)",
             "InstallHooks",
         )
-        compact_installer = re.sub(r"\s+", "", hook_installer)
+        compact_installer = re.sub(r"\s+", "", _strip_cpp_comments(hook_installer))
         if (
             'CHook::InlineHook("_Z13Render2dStuffv",&Render2dStuff_hook,&Render2dStuff);'
             not in compact_installer
@@ -421,7 +426,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
             "CGame::InjectHooks",
         )
-        compact_inject = re.sub(r"\s+", "", inject_game_hooks)
+        compact_inject = re.sub(r"\s+", "", _strip_cpp_comments(inject_game_hooks))
         if (
             'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
             not in compact_inject
@@ -432,7 +437,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
 
         # Main menu update is hooked during JNI startup. Its callback enters SAMP,
         # which starts CGame and installs the existing Render2d frame hook.
-        compact_special = re.sub(r"\s+", "", install_special_hooks)
+        compact_special = re.sub(r"\s+", "", _strip_cpp_comments(install_special_hooks))
         if (
             'CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf",&MainMenuScreen__Update_hook,&MainMenuScreen__Update);'
             not in compact_special
