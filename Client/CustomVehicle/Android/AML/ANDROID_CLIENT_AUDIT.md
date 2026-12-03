@@ -106,6 +106,34 @@ The host ABI export, callback dispatch, game-thread identity, installed APK
 fingerprints, and Android model/rendering backend still require implementation
 and runtime verification.
 
+## Candidate frame-loop entry points
+
+The source audit now follows the network receive path back to the candidate
+frame loop instead of inferring thread identity from the RakNet "user thread"
+comment:
+
+- **GTA-2.10:** `CGame::InjectHooks()` redirects the engine's
+  `CGame::Process()` to the candidate implementation. `CGame::Process()`
+  calls `MainLoop()`, and `MainLoop()` calls `pNetGame->Process()`.
+- **GTA-2.11:** `InstallHooks()` installs `Render2dStuff_hook()` on the
+  engine's `Render2dStuff`; that hook calls the original function and then
+  `MainLoop()`. The Java `GameThread.ExecutorThread` calls
+  `GameNative.implOnDrawFrame()` from `guardedRun()`.
+
+This identifies the visible source-level frame-loop sites for each candidate.
+However, GTA-2.11's `GameNative.implOnDrawFrame()` implementation is provided
+by a prebuilt `Game` native library and is not included in the source tree.
+Neither source audit proves the runtime thread ID of the loaded binary, its
+stability during lifecycle transitions, or equality between the frame hook
+and RPC callback threads. The audit checks these source contracts only.
+
+Before implementing or enabling `runGameThreadCallbacks`, instrument the
+actual target build at the frame hook and RPC callback, compare thread IDs
+across connect/disconnect/pause/resume, and confirm that model mutation is
+performed only on the verified game thread. Keep Android diagnostics-only
+until this is verified and exact APK/native-library fingerprints are
+reviewed and allowlisted.
+
 ## AML profile distinction
 
 The pinned AML Plugin SDK build in this repository documents these profiles:
