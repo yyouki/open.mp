@@ -77,6 +77,23 @@ void testUnrelatedRpcPassesWithoutCallback()
     CHECK(state.calls == 0u);
 }
 
+void testNonByteAlignedUnrelatedRpcPassesUnchanged()
+{
+    const std::array<std::uint8_t, 1> payload{{0xD2u}};
+    std::array<std::uint8_t, 63> replacement{};
+    CallbackState state{};
+
+    const auto result = dispatchIncomingRpc(
+        165u, payload.data(), 5u, testCallback, &state,
+        replacement.data(), replacement.size());
+
+    CHECK(result.disposition == RpcDispatchDisposition::ForwardOriginal);
+    CHECK(result.payload == payload.data());
+    CHECK(result.payload_size == 1u);
+    CHECK(result.payload_bits == 5u);
+    CHECK(state.calls == 0u);
+}
+
 void testRpc164PassThrough()
 {
     const std::array<std::uint8_t, 63> payload{};
@@ -263,6 +280,7 @@ void testInvalidBufferAndOversizedPayloadAreRejected()
 int main()
 {
     testUnrelatedRpcPassesWithoutCallback();
+    testNonByteAlignedUnrelatedRpcPassesUnchanged();
     testRpc164PassThrough();
     testRpc164Replacement();
     testMalformedRpc164IsRejectedBeforeCallback();
