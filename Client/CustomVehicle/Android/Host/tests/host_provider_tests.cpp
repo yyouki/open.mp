@@ -37,6 +37,7 @@ struct FakeBackend final : AndroidHostBackend
     std::uint64_t last_download_handle = 0u;
     std::size_t begin_count = 0u;
     std::size_t cancel_count = 0u;
+    AndroidHostProvider* owner = nullptr;
 
     std::int32_t queueOutgoingRpc(
         std::uint8_t rpc_id,
@@ -61,10 +62,27 @@ struct FakeBackend final : AndroidHostBackend
         return CUSTOM_VEHICLE_ANDROID_HOST_OK;
     }
 
-    std::int32_t cancelAssetDownload(std::uint64_t) noexcept override
+    std::int32_t cancelAssetDownload(std::uint64_t handle) noexcept override
     {
         ++cancel_count;
-        return CUSTOM_VEHICLE_ANDROID_HOST_OK;
+        if (owner == nullptr)
+        {
+            return CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
+        }
+        try
+        {
+            // Model the real backend contract: completion comes from a worker.
+            std::thread worker([this, handle]() {
+                (void)owner->completeAssetDownload(
+                    handle, CUSTOM_VEHICLE_ANDROID_DOWNLOAD_CANCELLED, nullptr, 0u);
+            });
+            worker.join();
+            return CUSTOM_VEHICLE_ANDROID_HOST_OK;
+        }
+        catch (...)
+        {
+            return CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
+        }
     }
 };
 
@@ -244,6 +262,7 @@ void testDownloadCompletionAndCancellation()
 {
     FakeBackend backend;
     AndroidHostProvider provider(backend, validIdentity());
+    backend.owner = &provider;
     custom_vehicle_android_host_api api{};
     CHECK(provider.getHostApi(3u, sizeof(api), &api) == 0);
 
@@ -356,6 +375,24 @@ void testUnregisterDrainsInFlightRpcCallback()
     CHECK(unregister_finished.load());
 }
 
+void testShutdownDrainsAcceptedDownloadCancellation()
+{
+    FakeBackend backend;
+    AndroidHostProvider provider(backend, validIdentity());
+    backend.owner = &provider;
+    custom_vehicle_android_host_api api{};
+    CHECK(provider.getHostApi(3u, sizeof(api), &api) == 0);
+
+    DownloadState cancelled{};
+    std::uint64_t handle = 0u;
+    CHECK(api.begin_asset_download(
+        api.host_context, "https://example.test/pending.dff",
+        1u, 8u, 0xABCD1234u, &onDownload, &cancelled, &handle) == 0);
+    CHECK(provider.shutdown() == CUSTOM_VEHICLE_ANDROID_HOST_OK);
+    CHECK(cancelled.calls == 1u);
+    CHECK(cancelled.status == CUSTOM_VEHICLE_ANDROID_DOWNLOAD_CANCELLED);
+}
+
 void testShutdownDrainsAndRejectsNewRegistrations()
 {
     FakeBackend backend;
@@ -383,6 +420,7 @@ int main()
     testOutgoingRpcCopiesPayload();
     testDownloadCompletionAndCancellation();
     testUnregisterDrainsInFlightRpcCallback();
+    testShutdownDrainsAcceptedDownloadCancellation();
     testShutdownDrainsAndRejectsNewRegistrations();
     return 0;
 }
