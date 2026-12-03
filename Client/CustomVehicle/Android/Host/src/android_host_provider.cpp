@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -13,7 +12,8 @@ namespace
 {
 using custom_vehicle::android::AndroidHostProvider;
 
-std::atomic<AndroidHostProvider*> g_active_provider{nullptr};
+std::mutex g_provider_mutex;
+AndroidHostProvider* g_active_provider = nullptr;
 thread_local const AndroidHostProvider* g_callback_provider = nullptr;
 
 class CallbackScope final
@@ -594,14 +594,17 @@ std::int32_t AndroidHostProvider::shutdown() noexcept
             }
         }
 
-        std::unique_lock<std::mutex> lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
+        if (cancellation_failed)
+        {
+            return CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
+        }
         condition_.wait(lock, [this]() {
             return backend_calls_in_flight_ == 0u
-                && download_callbacks_in_flight_ == 0u;
+                && download_callbacks_in_flight_ == 0u
+                && downloads_.empty();
         });
-        return downloads_.empty() && !cancellation_failed
-            ? CUSTOM_VEHICLE_ANDROID_HOST_OK
-            : CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
+        return CUSTOM_VEHICLE_ANDROID_HOST_OK;
     }
     catch (...)
     {
@@ -641,23 +644,9 @@ std::int32_t AndroidHostProvider::cancelAssetDownloadImpl(
         return backend_status;
     }
 
-    const std::int32_t completion_status = completeAssetDownload(
-        download_handle,
-        CUSTOM_VEHICLE_ANDROID_DOWNLOAD_CANCELLED,
-        nullptr,
-        0u);
+    // The backend delivers DOWNLOAD_CANCELLED asynchronously on its worker.
     backendCallFinished();
-
-    if (completion_status == CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT)
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        // A worker may have completed concurrently with the successful cancel.
-        if (downloads_.find(download_handle) == downloads_.end())
-        {
-            return CUSTOM_VEHICLE_ANDROID_HOST_OK;
-        }
-    }
-    return completion_status;
+    return CUSTOM_VEHICLE_ANDROID_HOST_OK;
 }
 
 std::int32_t AndroidHostProvider::registerRpcHandler(
@@ -856,10 +845,13 @@ std::int32_t publishAndroidHostProvider(AndroidHostProvider* provider) noexcept
     {
         return CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT;
     }
-    AndroidHostProvider* expected = nullptr;
-    return g_active_provider.compare_exchange_strong(expected, provider)
-        ? CUSTOM_VEHICLE_ANDROID_HOST_OK
-        : CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
+    std::lock_guard<std::mutex> lock(g_provider_mutex);
+    if (g_active_provider != nullptr)
+    {
+        return CUSTOM_VEHICLE_ANDROID_HOST_BUSY;
+    }
+    g_active_provider = provider;
+    return CUSTOM_VEHICLE_ANDROID_HOST_OK;
 }
 
 std::int32_t unpublishAndroidHostProvider(AndroidHostProvider* provider) noexcept
@@ -868,10 +860,13 @@ std::int32_t unpublishAndroidHostProvider(AndroidHostProvider* provider) noexcep
     {
         return CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT;
     }
-    AndroidHostProvider* expected = provider;
-    return g_active_provider.compare_exchange_strong(expected, nullptr)
-        ? CUSTOM_VEHICLE_ANDROID_HOST_OK
-        : CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_provider_mutex);
+    if (g_active_provider != provider)
+    {
+        return CUSTOM_VEHICLE_ANDROID_HOST_INVALID_ARGUMENT;
+    }
+    g_active_provider = nullptr;
+    return CUSTOM_VEHICLE_ANDROID_HOST_OK;
 }
 } // namespace custom_vehicle::android
 
@@ -881,11 +876,11 @@ custom_vehicle_android_get_host_api(
     std::uint32_t caller_struct_size,
     custom_vehicle_android_host_api* out_api)
 {
-    auto* provider = g_active_provider.load();
-    if (provider == nullptr)
+    std::lock_guard<std::mutex> lock(g_provider_mutex);
+    if (g_active_provider == nullptr)
     {
         return CUSTOM_VEHICLE_ANDROID_HOST_UNSUPPORTED_CLIENT;
     }
-    return provider->getHostApi(
+    return g_active_provider->getHostApi(
         requested_abi_version, caller_struct_size, out_api);
 }
