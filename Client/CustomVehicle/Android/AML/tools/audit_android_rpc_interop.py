@@ -319,15 +319,14 @@ def audit_interoperability(samp_mobile_root: Path, openmp_root: Path, profile: s
         f"{profile}: open.mp server RPC IDs 220-227 match the extension contract",
         f"{profile}: no collision with standard SAMP-Mobile RPC declarations",
         f"{profile}: incoming RPC dispatch uses the local RPC map before stock callbacks",
-        f"{profile}: outgoing RPCs use the per-connection remote RPC map",
-        f"{profile}: ID_RPC_MAPPING populates the remote RPC map",
+        f"{profile}: outbound RPCs serialize direct one-byte numeric IDs",
+        f"{profile}: outbound RPC dispatch does not depend on ID_RPC_MAPPING",
         f"{profile}: RakClientInterface exposes the typed BitStream RPC send path",
         f"{profile}: stock RPC 164 registration and teardown remain present",
         extension_state,
         (
-            f"{profile}: source-only audit; it does not prove that a connected "
-            "server has advertised the required per-connection RPC mappings"
-        ),
+            f"{profile}: source-only audit; it does not prove installed APK identity, runtime acceptance, or native model rendering",
+
     ]
 
 
