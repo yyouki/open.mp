@@ -37,6 +37,10 @@ The client calls `runGameThreadCallbacks` only from a positively verified
 game thread. Source comments that describe a RakNet "user thread" are not
 sufficient proof of Android game-thread identity.
 
+When embedding this directory with `add_subdirectory()`, tests are disabled
+by default. Enable `CUSTOM_VEHICLE_ANDROID_HOST_BUILD_TESTS=ON` only for
+host-side test builds; Android client builds should leave it off.
+
 Publish the provider after the backend and client context are initialized:
 
 ```cpp
