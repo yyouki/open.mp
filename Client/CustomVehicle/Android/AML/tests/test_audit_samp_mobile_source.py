@@ -80,11 +80,16 @@ void MainLoop()
 {
     if (pNetGame) pNetGame->Process();
 }
+jint JNI_OnLoad(JavaVM* vm, void* reserved)
+{
+    InstallSpecialHooks();
+    return JNI_VERSION_1_6;
+}
 """,
             "app/src/main/cpp/samp/game/game.cpp": r"""
 void CGame::Process()
 {
-    MainLoop();
+    ProcessMainThreadTasks();
 }
 void CGame::InjectHooks()
 {
@@ -92,6 +97,14 @@ void CGame::InjectHooks()
 }
 """,
             "app/src/main/cpp/samp/game/hooks.cpp": r"""
+void InjectHooks()
+{
+    CGame::InjectHooks();
+}
+void InstallSpecialHooks()
+{
+    InjectHooks();
+}
 void Render2dStuff_hook()
 {
     Render2dStuff();
@@ -103,18 +116,34 @@ void InstallHooks()
 }
 """,
             "app/src/main/java/com/rockstargames/oswrapper/GameThread.java": r"""
-class ExecutorThread extends Thread
+class Distractor
 {
     private final void guardedRun()
     {
-        while (running)
-        {
-            GameNative.implOnDrawFrame(f);
-        }
+        GameNative.implOnDrawFrame(f);
     }
     public void run()
     {
         guardedRun();
+    }
+}
+class GameThread
+{
+    private static final class ExecutorThread extends Thread
+    {
+        private AtomicBoolean exitRequested;
+        private final void guardedRun()
+        {
+            while (!this.exitRequested.get())
+            {
+                processEvents();
+                GameNative.implOnDrawFrame(f);
+            }
+        }
+        public void run()
+        {
+            guardedRun();
+        }
     }
 }
 """,
@@ -124,22 +153,112 @@ class ExecutorThread extends Thread
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
 
+    def _enable_cgame_process_mainloop(self, root: Path) -> None:
+        path = root / "app/src/main/cpp/samp/game/game.cpp"
+        source = path.read_text(encoding="utf-8")
+        source = source.replace(
+            "void CGame::Process()\n{\n    ProcessMainThreadTasks();",
+            "void CGame::Process()\n{\n    MainLoop();\n    ProcessMainThreadTasks();",
+        )
+        path.write_text(source, encoding="utf-8")
+
     def test_pinned_source_contract_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
-            self.assertEqual(len(audit_source_tree(root, "GTA-2.11")), 9)
+            self.assertEqual(len(audit_source_tree(root, "GTA-2.11")), 10)
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any("NOT confirmed" in item for item in results))
 
     def test_gta_210_process_redirect_contract_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
-            self.assertEqual(len(audit_source_tree(root, "GTA-2.10")), 9)
+            self._enable_cgame_process_mainloop(root)
+            self.assertEqual(len(audit_source_tree(root, "GTA-2.10")), 10)
+
+    def test_gta_211_reports_hook_definition_without_startup_wiring(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any(
+                "InstallHooks is not called by the audited JNI_OnLoad" in item
+                for item in results
+            ))
+
+    def test_gta_211_comment_only_hook_call_is_not_startup_wiring(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/hooks.cpp"
+            source = path.read_text(encoding="utf-8").replace(
+                "void InstallSpecialHooks()\n{\n    InjectHooks();",
+                "void InstallSpecialHooks()\n{\n    InjectHooks();\n    // InstallHooks();",
+            )
+            path.write_text(source, encoding="utf-8")
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any("NOT confirmed" in item for item in results))
+
+    def test_gta_211_recognizes_hook_wired_from_startup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/hooks.cpp"
+            path.write_text(path.read_text(encoding="utf-8").replace(
+                "void InstallSpecialHooks()\n{\n    InjectHooks();",
+                "void InstallSpecialHooks()\n{\n    InjectHooks();\n    InstallHooks();",
+            ), encoding="utf-8")
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any(
+                "Render2dStuff hook is wired from the audited JNI startup path" in item
+                for item in results
+            ))
+
+    def test_gta_211_alternate_cgame_process_route_is_recognized(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            self._enable_cgame_process_mainloop(root)
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any(
+                "CGame::Process -> MainLoop path is present" in item
+                for item in results
+            ))
+
+    def test_gta_211_frame_call_must_remain_inside_outer_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/java/com/rockstargames/oswrapper/GameThread.java"
+            source = path.read_text(encoding="utf-8")
+            source = source.replace(
+                "                GameNative.implOnDrawFrame(f);\n            }",
+                "            }\n            GameNative.implOnDrawFrame(f);",
+            )
+            path.write_text(source, encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
+
+    def test_gta_211_distractor_class_cannot_supply_executor_callback(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/java/com/rockstargames/oswrapper/GameThread.java"
+            source = path.read_text(encoding="utf-8")
+            executor_start = source.index("private static final class ExecutorThread")
+            before_executor = source[:executor_start]
+            executor = source[executor_start:]
+            executor = executor.replace("GameNative.implOnDrawFrame(f);", "nativeFrameRemoved();")
+            path.write_text(before_executor + executor, encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
 
     def test_gta_210_missing_process_redirect_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
+            self._enable_cgame_process_mainloop(root)
             path = root / "app/src/main/cpp/samp/game/game.cpp"
             path.write_text(path.read_text(encoding="utf-8").replace(
                 'CHook::Redirect("_ZN5CGame7ProcessEv", &CGame::Process);',
