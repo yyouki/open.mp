@@ -91,6 +91,10 @@ void CGame::Process()
 {
     ProcessMainThreadTasks();
 }
+void CGame::StartGame()
+{
+    InstallHooks();
+}
 void CGame::InjectHooks()
 {
     CHook::Redirect("_ZN5CGame7ProcessEv", &CGame::Process);
@@ -183,8 +187,10 @@ class GameThread
             self._write_fixture(root)
             results = audit_source_tree(root, "GTA-2.11")
             self.assertTrue(any(
-                "InstallHooks is not called by the audited JNI_OnLoad" in item
-                for item in results
+                "CGame::StartGame calls InstallHooks" in item
+                and "no direct StartGame() callsite" in item
+                and "NOT confirmed" in item
+
             ))
 
     def test_gta_211_comment_only_hook_call_is_not_startup_wiring(self) -> None:
@@ -225,6 +231,67 @@ class GameThread
                 "CGame::Process -> MainLoop path is present" in item
                 for item in results
             ))
+
+    def test_start_game_installer_without_callsite_is_not_active_startup_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any(
+                "CGame::StartGame calls InstallHooks" in item
+                and "no direct StartGame() callsite" in item
+                and "NOT confirmed" in item
+                for item in results
+            ))
+
+    def test_direct_start_game_callsite_is_reported_without_runtime_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/startup.cpp"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "void StartClient() { pGame->StartGame(); }\n",
+                encoding="utf-8",
+            )
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any(
+                "startup.cpp:1" in item and "NOT confirmed" in item
+                for item in results
+            ))
+
+    def test_commented_or_string_start_game_call_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/startup.cpp"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                '// pGame->StartGame();\n'
+                'const char* text = "pGame->StartGame();";\n'
+                'void StartClient() { /* pGame->StartGame(); */ }\n',
+                encoding="utf-8",
+            )
+            results = audit_source_tree(root, "GTA-2.11")
+            self.assertTrue(any(
+                "no direct StartGame() callsite" in item
+                and "NOT confirmed" in item
+                for item in results
+            ))
+
+    def test_start_game_must_register_render_hook_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/game.cpp"
+            source = path.read_text(encoding="utf-8")
+            source = source.replace(
+                "void CGame::StartGame()\n{\n    InstallHooks();",
+                "void CGame::StartGame()\n{\n    ApplyGlobalPatches();",
+            )
+            path.write_text(source, encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
 
     def test_gta_211_frame_call_must_remain_inside_outer_loop(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
