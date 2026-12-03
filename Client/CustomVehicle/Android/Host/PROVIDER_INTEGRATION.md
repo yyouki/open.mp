@@ -28,10 +28,14 @@ network and download facilities:
    that no other completion for that handle occurs after a successful return.
 
 The client calls `dispatchIncomingRpc` from the audited RakNet pre-handler
-seam immediately before the original stock RPC callback. For forward results,
-the client invokes the original stock handler with the returned payload and
-bit count. The replacement buffer must remain alive until that stock handler
-returns. The provider does not replace the stock RPC 164 handler.
+seam immediately before the original stock RPC callback. The hook must cover
+both `HandleRPCPacket()` callback branches: the zero-bit path and the ordinary
+payload path. RPC 227 (`VehicleDownloadCompleted`) is intentionally empty, so
+the backend passes `nullptr` and a zero bit count to the provider for that ID;
+the dispatcher accepts this only for RPC 227. For forward results, the client
+invokes the original stock handler with the returned payload and bit count.
+The replacement buffer must remain alive until that stock handler returns.
+The provider does not replace the stock RPC 164 handler.
 
 The client calls `runGameThreadCallbacks` only from a positively verified
 game thread. Source comments that describe a RakNet "user thread" are not
