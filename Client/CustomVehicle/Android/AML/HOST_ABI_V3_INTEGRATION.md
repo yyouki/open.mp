@@ -187,3 +187,33 @@ RPC 164 identifier, packed \`NEW_VEHICLE\` field order, and CNetGame network
 and teardown order. It is deliberately a static source audit. It does not
 verify an installed APK, a native-library SHA-256, Android thread identity,
 or any RenderWare/model-info runtime behavior.
+
+
+## RakNet RPC registration and mapping prerequisites
+
+The open.mp server declares the extension as eight numeric RPCs (220–227) in
+\`Shared/NetCode/custommodels.hpp\`. The SAMP-Mobile candidates currently
+register RPC 164 and the other stock handlers in \`RegisterRPCs()\`; neither
+candidate registers handlers for 220–227.
+
+This matters because \`RakPeer::HandleRPCPacket()\` resolves the incoming
+identifier through its local \`RPCMap\` before calling the stock function
+pointer. A pre-handler dispatch hook alone cannot receive an extension RPC
+that the client has not registered: the packet is rejected as unregistered
+before the hook's intended callback path.
+
+The RakNet transport also maintains a per-connection remote RPC mapping.
+Outgoing calls resolve their identifier through that remote map, populated
+from \`ID_RPC_MAPPING\`. The concrete backend must use the client's
+\`RakClientInterface::RPC()\` BitStream overload on the normal RPC path; it
+must not send an RPC payload as an unframed raw \`Send()\` packet. The server
+must advertise the matching extension mappings before the client sends
+RPC 221 or any of 223, 224, and 226.
+
+The cross-repository check is automated by
+\`AML/tools/audit_android_rpc_interop.py\`. It compares the server's exact
+220–227 declarations to the client source, checks the local and per-connection
+RakNet mapping paths, and reports the missing SAMP-Mobile extension
+registrations as **PENDING** until all eight are installed and unregistered
+symmetrically. It does not change upstream SAMP-Mobile or claim runtime
+interoperability.
