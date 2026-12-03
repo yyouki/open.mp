@@ -1,6 +1,10 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+# Import the audit tool from its sibling tools directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from audit_android_rpc_interop import AuditError, audit_interoperability
 
