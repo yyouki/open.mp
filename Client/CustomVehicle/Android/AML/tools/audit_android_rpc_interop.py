@@ -162,7 +162,7 @@ def audit_interoperability(samp_mobile_root: Path, openmp_root: Path, profile: s
             f"SAMP-Mobile SAMPRPC.cpp: custom RPC IDs collide with standard declarations: {collisions}"
         )
 
-    # Confirm that RakPeer routes numeric RPC identities through its local map.
+    # Confirm that incoming numeric RPC IDs resolve through the local function map.
     handle_rpc = extract_function(
         rakpeer,
         r"\bbool\s+RakPeer::HandleRPCPacket\s*\(",
@@ -172,25 +172,56 @@ def audit_interoperability(samp_mobile_root: Path, openmp_root: Path, profile: s
     _require(handle_rpc, "rpcMap.GetIndexFromFunctionName(uniqueIdentifier)", "HandleRPCPacket")
     _require(handle_rpc, "node->staticFunctionPointer( &rpcParms )", "HandleRPCPacket")
 
-    # Confirm that outbound RPC calls rely on the per-connection mapping table.
+    local_rpc_lookup = extract_function(
+        rpc_map,
+        r"\bRPCIndex\s+RPCMap::GetIndexFromFunctionName\s*\(",
+        "RPCMap::GetIndexFromFunctionName",
+    )
+    _require(
+        local_rpc_lookup,
+        "(int *)rpcSet[index]->uniqueIdentifier == uniqueIdentifier",
+        "RPCMap::GetIndexFromFunctionName",
+    )
+    local_rpc_registration = extract_function(
+        rpc_map,
+        r"\bvoid\s+RPCMap::AddIdentifierWithFunction\s*\(",
+        "RPCMap::AddIdentifierWithFunction",
+    )
+    _require(
+        local_rpc_registration,
+        "node->uniqueIdentifier = *uniqueIdentifier",
+        "RPCMap::AddIdentifierWithFunction",
+    )
+
+    # The live outbound path writes the numeric RPC ID directly as one byte.
+    # Do not audit the old HandleBufferedRPC mapping implementation: it is commented out.
     send_rpc = extract_function(
         rakpeer,
         r"\bbool\s+RakPeer::RPC\s*\(\s*int\s*\*\s*uniqueID\s*,\s*const\s+char\s*\*data",
         "RakPeer::RPC",
     )
-    _require(send_rpc, "remoteSystemList[sendList[sendListIndex]].rpcMap.GetIndexFromFunctionName(uniqueID)", "RakPeer::RPC")
-    _require(send_rpc, "stringCompressor->EncodeString(uniqueID, 256, &outgoingBitStream)", "RakPeer::RPC")
-
-    # Remote RPC mapping entries are populated by ID_RPC_MAPPING.
-    mapping_branch = re.search(
-        r"ID_RPC_MAPPING(?P<body>.*?remoteSystem->rpcMap\.AddIdentifierAtIndex\(index\);)",
-        rakpeer,
-        flags=re.DOTALL,
+    compact_send_rpc = re.sub(r"\s+", "", send_rpc)
+    _require(compact_send_rpc, "if(*uniqueID>256)", "RakPeer::RPC")
+    _require(
+        compact_send_rpc,
+        "outgoingBitStream.Write((BYTE)(*uniqueID));",
+        "RakPeer::RPC numeric ID serialization",
     )
-    if mapping_branch is None:
-        raise AuditError(
-            "RakPeer.cpp: ID_RPC_MAPPING no longer populates the per-connection RPC map"
-        )
+    _require(
+        compact_send_rpc,
+        "outgoingBitStream.WriteCompressed(bitLength);",
+        "RakPeer::RPC payload bit count",
+    )
+    _require(
+        compact_send_rpc,
+        "outgoingBitStream.WriteBits((constunsignedchar*)data,bitLength,false);",
+        "RakPeer::RPC payload serialization",
+    )
+    _require(
+        compact_send_rpc,
+        "Send(&outgoingBitStream,priority,reliability,orderingChannel,remoteSystemList[sendList[sendListIndex]].playerId,false);",
+        "RakPeer::RPC transport send",
+    )
 
     # Preserve RakClientInterface's RPC serializer rather than sending raw data with Send().
     if re.search(
