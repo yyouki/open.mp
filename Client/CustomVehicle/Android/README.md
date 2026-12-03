@@ -99,11 +99,18 @@ vehicle model-info registration, collision setup, or vehicle mutation.
 Loading an AML mod into standalone GTA SA does not by itself provide the
 multiplayer RPC hooks required by an SA-MP/open.mp client.
 
-The next Android milestone is to select and audit one concrete Android
-multiplayer client and exact game APK/build for each target ABI. Its library
-fingerprint, RPC dispatch points, game-thread scheduler, RenderWare loader, and
-model-info layouts must be independently verified before any game hooks or
-memory mutation are added.
+The SAMP-Mobile source audit now identifies the pre-handler dispatch
+point in `RakPeer::HandleRPCPacket()` and the exact 63-byte RPC 164 payload.
+See [the ABI v3 integration audit](AML/HOST_ABI_V3_INTEGRATION.md) for the
+source-level insertion plan, replacement semantics, thread requirements, and
+shutdown order. This remains a plan for a client-side provider, not an
+implemented or runtime-tested host export.
+
+The next Android milestone is to implement ABI v3 in a concrete Android
+multiplayer client and audit the exact installed APK/native library for each
+target ABI. Its library fingerprint, game-thread scheduler, RenderWare loader,
+and model-info layouts must be independently verified before any game hooks
+or memory mutation are enabled.
 
 ## What this does not provide
 
