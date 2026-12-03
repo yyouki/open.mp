@@ -179,12 +179,14 @@ class GameThread
             self._write_fixture(root)
             path = root / "app/src/main/cpp/samp/game/hooks.cpp"
             path.write_text(path.read_text(encoding="utf-8").replace(
-                "void InstallSpecialHooks()\\n{\\n    InjectHooks();",
-                "void InstallSpecialHooks()\\n{\\n    InjectHooks();\\n    InstallHooks();",
+                "void InstallSpecialHooks()\n{\n    InjectHooks();",
+                "void InstallSpecialHooks()\n{\n    InjectHooks();\n    InstallHooks();",
             ), encoding="utf-8")
             results = audit_source_tree(root, "GTA-2.11")
-            self.assertTrue(any("Render2d2d" in item for item in results)
-                            or any("Render2d" in item and "wired" in item for item in results))
+            self.assertTrue(any(
+                "Render2dStuff hook is wired from the audited JNI startup path" in item
+                for item in results
+            ))
 
     def test_gta_211_frame_call_must_remain_inside_outer_loop(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -193,8 +195,8 @@ class GameThread
             path = root / "app/src/main/java/com/rockstargames/oswrapper/GameThread.java"
             source = path.read_text(encoding="utf-8")
             source = source.replace(
-                "                GameNative.implOnDrawFrame(f);\\n            }",
-                "            }\\n            GameNative.implOnDrawFrame(f);",
+                "                GameNative.implOnDrawFrame(f);\n            }",
+                "            }\n            GameNative.implOnDrawFrame(f);",
             )
             path.write_text(source, encoding="utf-8")
             with self.assertRaises(AuditError):
