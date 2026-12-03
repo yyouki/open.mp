@@ -116,14 +116,8 @@ not just to hook definitions:
   engine's `CGame::Process()`. The candidate implementation calls
   `MainLoop()`, and `MainLoop()` calls `pNetGame->Process()`. This is a
   complete source-level route to the RakNet receive loop.
-- **GTA-2.11:** the startup chain installs `CGame::InjectHooks()`, but
-  `CGame::Process()` does not call `MainLoop()` in the pinned revision.
-  `game/hooks.cpp` defines `InstallHooks()`, which registers
-  `Render2dStuff_hook()`; the hook would call `MainLoop()`. However,
-  `JNI_OnLoad() -> InstallSpecialHooks()` does not call `InstallHooks()`.
-  The hook definition is therefore present but **not proven to be installed
-  from the audited startup path**. The live network tick is not confirmed for
-  this snapshot.
+- **GTA-2.11:** the audited \`JNI_OnLoad() -> InstallSpecialHooks() -> InjectHooks()\` chain installs \`CGame::InjectHooks()\`, but \`CGame::Process()\` does not call \`MainLoop()\` in the pinned revision. \`game/hooks.cpp\` defines \`Render2dStuff_hook()\`, and \`InstallHooks()\` registers it.
+- A wider source review found that \`CGame::StartGame()\` also calls \`InstallHooks()\`. This route was not covered by the JNI-only check. The source audit now searches every non-vendored SAMP C++ source file for explicit \`StartGame()\` callsites. A callsite is source-level evidence only; runtime reachability, successful hook installation, and thread identity remain unverified. Do not add a duplicate Render2d hook before this route is resolved.
 - The Java `GameThread.ExecutorThread` calls
   `GameNative.implOnDrawFrame()` inside its exit-controlled loop. Its native
   implementation is supplied by a prebuilt `Game` library and is not in the
