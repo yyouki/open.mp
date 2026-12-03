@@ -137,27 +137,35 @@ For extension RPC IDs 220-227, route the byte payload through
 
 ## Threading and lifecycle constraints
 
-The pinned source revisions expose different candidate frame-loop entry points:
+The pinned source revisions expose different frame-loop integration states:
 
-- **GTA-2.10:** `CGame::InjectHooks()` redirects the engine's
-  `CGame::Process()` to the SAMP-Mobile implementation. That implementation
-  calls `MainLoop()`, which calls `pNetGame->Process()`.
-- **GTA-2.11:** `InstallHooks()` installs `Render2dStuff_hook()` on the
-  engine's `Render2dStuff` function. The hook calls the original renderer and
-  then `MainLoop()`, which calls `pNetGame->Process()`. The Java
-  `GameThread.ExecutorThread` runs `GameNative.implOnDrawFrame()` from its
-  `guardedRun()` loop.
+- **GTA-2.10:** `JNI_OnLoad()` calls `InstallSpecialHooks()`, which calls
+  `InjectHooks()`, which calls `CGame::InjectHooks()`. That hook redirects
+  the engine's `CGame::Process()` to the SAMP-Mobile implementation.
+  `CGame::Process()` calls `MainLoop()`, and `MainLoop()` calls
+  `pNetGame->Process()`. This is a complete source-level route to the RakNet
+  receive loop.
+- **GTA-2.11:** `CGame::InjectHooks()` is still installed by the same startup
+  chain, but `CGame::Process()` does not call `MainLoop()` in the pinned
+  revision. `game/hooks.cpp` defines `InstallHooks()`, which registers
+  `Render2dStuff_hook()`; that hook would call `MainLoop()`. However, the
+  audited `JNI_OnLoad() -> InstallSpecialHooks()` path does not call
+  `InstallHooks()`. Therefore the Render2d hook is present in source but is
+  **not proven to be installed by the audited startup path**, and the active
+  network tick is not confirmed for this GTA-2.11 snapshot.
+- The Java `GameThread.ExecutorThread` runs
+  `GameNative.implOnDrawFrame()` inside its exit-controlled loop. The native
+  implementation is supplied by the prebuilt `Game` library and is not
+  present in the reviewed source tree. This Java call alone does not prove
+  that `Render2dStuff_hook()` is registered or that RPC callbacks share its
+  runtime thread.
 
-These are source-level frame-loop paths, not runtime thread-identity proof.
-In GTA-2.11 the implementation of `GameNative.implOnDrawFrame()` is supplied
-by the prebuilt `Game` native library and is not present in the reviewed
-SAMP-Mobile source tree. The pinned-source audit therefore verifies the
-visible call sites and hook registration, but it does not claim that the
-installed binary uses the same thread or that `pthread_self()` / Linux TID is
-stable across pause, resume, or activity recreation. Before enabling the ABI
-v3 game-thread callback, instrument the actual target binary at the frame hook
-and RPC callback, record thread IDs, and verify the expected call path across
-connect, disconnect, pause, and resume.
+The audit deliberately distinguishes source-level function bodies from
+installed hook paths and runtime thread identity. Before enabling the ABI v3
+game-thread callback, inspect the complete startup path of the selected
+client build and instrument the actual target binary at the frame hook and
+RPC callback. Record thread IDs and verify lifecycle behavior across connect,
+disconnect, pause, and resume.
 
 The source path shows that the RakNet RPC handler is invoked from the thread
 that calls `RakPeer::Receive()`. The candidate's `CNetGame::Process()` owns
