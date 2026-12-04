@@ -48,7 +48,7 @@ local path of your `yyouki/open.mp` checkout, then run:
 OPENMP_REPO=/path/to/open.mp
 PATCH_DIR="$OPENMP_REPO/Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11"
 
-git checkout --detach 0a805d4c3d1adbc0baccd0219712a31b99e769ca
+git checkout --detach 0a805d4c3d1adbc0baccd02125901f9987cb1ab1
 for PATCH in "$PATCH_DIR"/000*.patch; do
     test -f "$PATCH"
     git apply --check "$PATCH"
