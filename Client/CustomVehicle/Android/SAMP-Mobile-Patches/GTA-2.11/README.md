@@ -7,7 +7,8 @@ Pinned SAMP-Mobile source revision:
 Patch set:
 
 - `0001-runtime-thread-probe.patch` — bounded runtime thread-ID logging.
-- `0002-fix-player-tab-list-include-case.patch` — fixes the exact-case header include required by Linux case-sensitive builds.
+- `0002-fix-player-tab-list-include-case.patch` — fixes the player-tab-list header include case for Linux.
+- `0003-fix-rgba-include-case.patch` — fixes the RGBA header include case for Linux.
 
 ## Purpose
 
@@ -23,10 +24,9 @@ It records Linux thread IDs (`gettid()`) at:
 - stock/registered RPC callback dispatch for RPC 164 and RPC IDs 220-227;
 - the beginning of `CNetGame` destruction.
 
-The second patch changes the include in `gui.h` to match the tracked file name
-`samp_widgets/playertablist.h`. The original include used different
-capitalization, which fails on Linux case-sensitive filesystems. This is a
-build-portability fix only; it does not alter vehicle or networking behavior.
+The second and third patches make include paths match the actual tracked file
+names on case-sensitive filesystems. They do not alter vehicle or networking
+behavior.
 
 ## Apply
 
@@ -53,7 +53,7 @@ done
 
 The workflow
 [`Custom vehicle GTA-2.11 diagnostic APK`](../../../../.github/workflows/custom-vehicle-gta211-diagnostic-apk.yml)
-checks out the pinned source revision, applies both patches in numeric order,
+checks out the pinned source revision, applies all patches in numeric order,
 builds the debug ARM64 APK, verifies that ARM64 native libraries are packaged,
 and uploads the APK plus a SHA-256 build manifest as a GitHub Actions artifact.
 
