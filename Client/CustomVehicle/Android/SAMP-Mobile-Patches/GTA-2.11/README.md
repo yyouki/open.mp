@@ -9,6 +9,7 @@ Patch set:
 - `0001-runtime-thread-probe.patch` — bounded runtime thread-ID logging.
 - `0002-fix-player-tab-list-include-case.patch` — fixes the player-tab-list header include case for Linux.
 - `0003-fix-rgba-include-case.patch` — fixes the RGBA header include case for Linux.
+- `0004-fix-bass-jni-packaging.patch` — resolves duplicate BASS shared-library paths between `jniLibs` and CMake imported dependencies.
 
 ## Purpose
 
@@ -28,6 +29,12 @@ The second and third patches make include paths match the actual tracked file
 names on case-sensitive filesystems. They do not alter vehicle or networking
 behavior.
 
+The fourth patch configures the temporary Android Gradle build to resolve the
+duplicate `libbass.so` and `libbass_ssl.so` APK entries. These libraries are
+present both in the app's `jniLibs` payload and as CMake imported dependencies;
+the packaging rule keeps one entry for each ABI path. It does not change BASS
+code or any game/client behavior.
+
 ## Apply
 
 Apply the patches only to a fork/worktree at the pinned revision. Do not apply
@@ -41,7 +48,7 @@ local path of your `yyouki/open.mp` checkout, then run:
 OPENMP_REPO=/path/to/open.mp
 PATCH_DIR="$OPENMP_REPO/Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11"
 
-git checkout --detach 0a805d4c3d1adbc0baccd02125901f9987cb1ab1
+git checkout --detach 0a805d4c3d1adbc0baccd0219712a31b99e769ca
 for PATCH in "$PATCH_DIR"/000*.patch; do
     test -f "$PATCH"
     git apply --check "$PATCH"
@@ -54,8 +61,9 @@ done
 The workflow
 [`Custom vehicle GTA-2.11 diagnostic APK`](../../../../.github/workflows/custom-vehicle-gta211-diagnostic-apk.yml)
 checks out the pinned source revision, applies all patches in numeric order,
-builds the debug ARM64 APK, verifies that ARM64 native libraries are packaged,
-and uploads the APK plus a SHA-256 build manifest as a GitHub Actions artifact.
+builds the debug ARM64 APK, verifies that ARM64 native libraries including
+BASS are packaged, and uploads the APK plus a SHA-256 build manifest as a
+GitHub Actions artifact.
 
 Run it manually with **Actions → Custom vehicle GTA-2.11 diagnostic APK →
 Run workflow**, or let it run when the patch/workflow files change. The
