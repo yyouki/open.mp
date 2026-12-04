@@ -34,14 +34,18 @@ jobs:
           git -C "$RUNNER_TEMP/samp-mobile" fetch --depth=1 origin "$REVISION"
           git -C "$RUNNER_TEMP/samp-mobile" checkout --detach FETCH_HEAD
 
-      - name: Verify patch applies cleanly
+      - name: Verify all pinned patches apply cleanly in order
         run: |
-          git -C "$RUNNER_TEMP/samp-mobile" apply --check \
-            "$GITHUB_WORKSPACE/Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch"
-          git -C "$RUNNER_TEMP/samp-mobile" apply \
-            "$GITHUB_WORKSPACE/Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch"
+          patch_dir="$GITHUB_WORKSPACE/Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11"
+          for patch in "$patch_dir"/000*.patch; do
+            test -f "$patch"
+            git -C "$RUNNER_TEMP/samp-mobile" apply --check "$patch"
+            git -C "$RUNNER_TEMP/samp-mobile" apply "$patch"
+          done
           git -C "$RUNNER_TEMP/samp-mobile" diff --check
           git -C "$RUNNER_TEMP/samp-mobile" diff --stat
+          grep -q '#include "samp_widgets/playertablist.h"' \
+            "$RUNNER_TEMP/samp-mobile/app/src/main/cpp/samp/gui/gui.h"
 
       - name: Verify diagnostic probe coverage
         run: |
