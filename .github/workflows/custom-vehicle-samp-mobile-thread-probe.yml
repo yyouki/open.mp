@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/**"
+      - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/README.md"
       - ".github/workflows/custom-vehicle-samp-mobile-thread-probe.yml"
   pull_request:
     paths:
       - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/**"
+      - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/README.md"
       - ".github/workflows/custom-vehicle-samp-mobile-thread-probe.yml"
   workflow_dispatch:
 
