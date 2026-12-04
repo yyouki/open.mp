@@ -14,7 +14,7 @@ diff --git a/app/src/main/cpp/samp/game/hooks.cpp b/app/src/main/cpp/samp/game/h
      MainLoop();
  
      if (pNetGame && pGame && !pGame->IsGamePaused())
-@@ -1498,7 +1504,9 @@
+@@ -1498,9 +1498,11 @@
  void MainMenu_OnStartSAMP()
  {
      if(g_bPlaySAMP) return;
@@ -29,14 +29,14 @@ diff --git a/app/src/main/cpp/samp/game/hooks.cpp b/app/src/main/cpp/samp/game/h
 diff --git a/app/src/main/cpp/samp/net/netgame.cpp b/app/src/main/cpp/samp/net/netgame.cpp
 --- a/app/src/main/cpp/samp/net/netgame.cpp
 +++ b/app/src/main/cpp/samp/net/netgame.cpp
-@@ -109,6 +109,7 @@
+@@ -109,5 +109,6 @@
  CNetGame::~CNetGame()
  {
 +    Log("[CV_THREAD_PROBE] phase=netgame_destroy_begin tid=%d", gettid());
      // voice
      //Network::OnRaknetDisconnect();
  
-@@ -206,6 +207,12 @@
+@@ -206,5 +207,11 @@
  void CNetGame::Process()
  {
 +    static uint32_t s_customVehicleProbeProcessTicks = 0u;
@@ -51,7 +51,7 @@ diff --git a/app/src/main/cpp/samp/net/netgame.cpp b/app/src/main/cpp/samp/net/n
 diff --git a/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp b/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
 --- a/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
 +++ b/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
-@@ -2891,11 +2891,18 @@
+@@ -2891,8 +2891,16 @@
          return false;
      }
  
@@ -68,7 +68,7 @@ diff --git a/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp b/app/src/main/cpp/
 +        }
          node->staticFunctionPointer( &rpcParms );
      }
-@@ -2936,6 +2943,10 @@
+@@ -2938,5 +2946,9 @@
  
          // Call the function callback
          rpcParms.input=userData;
