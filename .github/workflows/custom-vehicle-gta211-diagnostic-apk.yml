@@ -103,7 +103,38 @@ jobs:
           apk="${apks[0]}"
 
           # Confirm the APK contains ARM64 native libraries from this build.
-          unzip -Z1 "$apk" | grep -Eq '^lib/arm64-v8a/[^/]+\.so$'
+          unzip -Z1 "$apk" | grep -Eq '^lib/arm64-v8a/[^/]+\.so
+          mkdir -p dist/gta211-diagnostic
+          cp "$apk" dist/gta211-diagnostic/GTA-2.11-diagnostic-debug.apk
+          {
+            echo "Purpose: diagnostics-only Android thread probe"
+            echo "SAMP-Mobile repository: https://github.com/kuzia15/SAMP-Mobile"
+            echo "SAMP-Mobile revision: $SAMP_MOBILE_REVISION"
+            echo "Applied patch directory: $PATCH_DIR"
+            for patch in "$GITHUB_WORKSPACE/$PATCH_DIR"/000*.patch; do
+              echo "Patch SHA-256: $(basename "$patch")"
+              sha256sum "$patch"
+            done
+            echo "Application ID: com.gta.game"
+            echo "Build variant: debug"
+            echo "ABI: arm64-v8a"
+            echo "APK SHA-256:"
+            sha256sum dist/gta211-diagnostic/GTA-2.11-diagnostic-debug.apk
+            echo "Native libraries packaged in APK:"
+            unzip -Z1 dist/gta211-diagnostic/GTA-2.11-diagnostic-debug.apk \
+              | grep -E '^lib/arm64-v8a/[^/]+\.so$' | sort
+          } > dist/gta211-diagnostic/build-info.txt
+
+      - name: Upload diagnostic APK and build manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta211-diagnostic-apk-arm64
+          path: dist/gta211-diagnostic/
+          if-no-files-found: error
+          retention-days: 7
+
+          unzip -Z1 "$apk" | grep -Fxq 'lib/arm64-v8a/libbass.so'
+          unzip -Z1 "$apk" | grep -Fxq 'lib/arm64-v8a/libbass_ssl.so'
 
           mkdir -p dist/gta211-diagnostic
           cp "$apk" dist/gta211-diagnostic/GTA-2.11-diagnostic-debug.apk
