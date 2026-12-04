@@ -83,6 +83,7 @@ void MainLoop()
 jint JNI_OnLoad(JavaVM* vm, void* reserved)
 {
     InstallSpecialHooks();
+    pGame = new CGame();
     return JNI_VERSION_1_6;
 }
 """,
@@ -90,6 +91,10 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved)
 void CGame::Process()
 {
     ProcessMainThreadTasks();
+}
+void CGame::StartGame()
+{
+    InstallHooks();
 }
 void CGame::InjectHooks()
 {
@@ -101,9 +106,24 @@ void InjectHooks()
 {
     CGame::InjectHooks();
 }
+bool g_bPlaySAMP = false;
+void MainMenu_OnStartSAMP()
+{
+    if(g_bPlaySAMP) return;
+    pGame->StartGame();
+    g_bPlaySAMP = true;
+}
+unsigned int (*MainMenuScreen__Update)(uintptr_t thiz, float a2);
+unsigned int MainMenuScreen__Update_hook(uintptr_t thiz, float a2)
+{
+    unsigned int ret = MainMenuScreen__Update(thiz, a2);
+    MainMenu_OnStartSAMP();
+    return ret;
+}
 void InstallSpecialHooks()
 {
     InjectHooks();
+    CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf", &MainMenuScreen__Update_hook, &MainMenuScreen__Update);
 }
 void Render2dStuff_hook()
 {
@@ -168,7 +188,12 @@ class GameThread
             self._write_fixture(root)
             self.assertEqual(len(audit_source_tree(root, "GTA-2.11")), 10)
             results = audit_source_tree(root, "GTA-2.11")
-            self.assertTrue(any("NOT confirmed" in item for item in results))
+            self.assertTrue(any(
+                "MainMenuScreen::Update hook" in item
+                and "CGame::StartGame -> InstallHooks" in item
+                and "MainLoop -> CNetGame::Process source path confirmed" in item
+                for item in results
+            ))
 
     def test_gta_210_process_redirect_contract_passes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -177,28 +202,30 @@ class GameThread
             self._enable_cgame_process_mainloop(root)
             self.assertEqual(len(audit_source_tree(root, "GTA-2.10")), 10)
 
-    def test_gta_211_reports_hook_definition_without_startup_wiring(self) -> None:
+    def test_gta_211_main_menu_startup_path_connects_render_hook(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
             results = audit_source_tree(root, "GTA-2.11")
             self.assertTrue(any(
-                "InstallHooks is not called by the audited JNI_OnLoad" in item
+                "JNI_OnLoad -> InstallSpecialHooks" in item
+                and "MainMenu_OnStartSAMP" in item
+                and "Render2dStuff_hook -> MainLoop" in item
                 for item in results
             ))
 
-    def test_gta_211_comment_only_hook_call_is_not_startup_wiring(self) -> None:
+    def test_gta_211_comment_only_hook_registration_is_not_active(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._write_fixture(root)
             path = root / "app/src/main/cpp/samp/game/hooks.cpp"
             source = path.read_text(encoding="utf-8").replace(
-                "void InstallSpecialHooks()\n{\n    InjectHooks();",
-                "void InstallSpecialHooks()\n{\n    InjectHooks();\n    // InstallHooks();",
+                'CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf", &MainMenuScreen__Update_hook, &MainMenuScreen__Update);',
+                '// CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf", &MainMenuScreen__Update_hook, &MainMenuScreen__Update);',
             )
             path.write_text(source, encoding="utf-8")
-            results = audit_source_tree(root, "GTA-2.11")
-            self.assertTrue(any("NOT confirmed" in item for item in results))
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
 
     def test_gta_211_recognizes_hook_wired_from_startup(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -225,6 +252,132 @@ class GameThread
                 "CGame::Process -> MainLoop path is present" in item
                 for item in results
             ))
+
+    def test_start_game_scanner_tolerates_legacy_source_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source_dir = root / "app/src/main/cpp/samp/game"
+            source_dir.mkdir(parents=True, exist_ok=True)
+            source = source_dir / "legacy.cpp"
+            source.write_bytes(
+                b"// legacy comment: \xff\n"
+                b"void StartClient() { pGame->StartGame(); }\n"
+            )
+            from audit_samp_mobile_source import _find_start_game_calls
+
+            self.assertEqual(
+                _find_start_game_calls(root),
+                ["app/src/main/cpp/samp/game/legacy.cpp:2"],
+            )
+
+    def test_main_menu_update_hook_registration_is_required(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/hooks.cpp"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    'CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf", &MainMenuScreen__Update_hook, &MainMenuScreen__Update);',
+                    "// menu hook registration removed",
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
+
+    def test_main_menu_update_hook_must_start_samp(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/hooks.cpp"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "MainMenu_OnStartSAMP();",
+                    "SkipSampStart();",
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
+
+    def test_jni_allocates_game_after_menu_hook_setup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/main.cpp"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "    InstallSpecialHooks();\n    pGame = new CGame();",
+                    "    pGame = new CGame();\n    InstallSpecialHooks();",
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
+
+    def test_main_menu_start_game_callsite_is_required(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/hooks.cpp"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "pGame->StartGame();",
+                    "// pGame->StartGame();",
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
+
+    def test_direct_start_game_callsite_scanner_reports_extra_site(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/startup.cpp"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "void StartClient() { pGame->StartGame(); }\n",
+                encoding="utf-8",
+            )
+            from audit_samp_mobile_source import _find_start_game_calls
+
+            self.assertIn(
+                "app/src/main/cpp/samp/game/startup.cpp:1",
+                _find_start_game_calls(root),
+            )
+
+    def test_commented_or_string_start_game_call_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/startup.cpp"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                '// pGame->StartGame();\n'
+                'const char* text = "pGame->StartGame();";\n'
+                'void StartClient() { /* pGame->StartGame(); */ }\n',
+                encoding="utf-8",
+            )
+            from audit_samp_mobile_source import _find_start_game_calls
+
+            sites = _find_start_game_calls(root)
+            self.assertFalse(any("startup.cpp:" in item for item in sites))
+            self.assertTrue(any("game/hooks.cpp:" in item for item in sites))
+
+    def test_start_game_must_register_render_hook_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._write_fixture(root)
+            path = root / "app/src/main/cpp/samp/game/game.cpp"
+            source = path.read_text(encoding="utf-8")
+            source = source.replace(
+                "void CGame::StartGame()\n{\n    InstallHooks();",
+                "void CGame::StartGame()\n{\n    ApplyGlobalPatches();",
+            )
+            path.write_text(source, encoding="utf-8")
+            with self.assertRaises(AuditError):
+                audit_source_tree(root, "GTA-2.11")
 
     def test_gta_211_frame_call_must_remain_inside_outer_loop(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

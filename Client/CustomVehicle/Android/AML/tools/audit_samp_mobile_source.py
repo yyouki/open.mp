@@ -115,11 +115,49 @@ def _require_in_order(text: str, tokens: Iterable[str], label: str) -> None:
         cursor = position
 
 
+def _strip_cpp_comments(source: str) -> str:
+    """Remove C++ comments while preserving string and character literals."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.DOTALL)
+
+
 def _has_direct_call(body: str, function_name: str) -> bool:
     """Check for a direct zero-argument call while ignoring C++ comments."""
-    code_only = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.DOTALL)
+    code_only = _strip_cpp_comments(body)
     pattern = rf"\b{re.escape(function_name)}\s*\(\s*\)\s*;"
     return re.search(pattern, code_only) is not None
+
+
+def _strip_cpp_comments_and_literals(source: str) -> str:
+    """Remove C++ comments and literals while preserving source line numbers."""
+    token_pattern = re.compile(
+        r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+        flags=re.DOTALL,
+    )
+    return token_pattern.sub(
+        lambda match: "\n" * match.group(0).count("\n"),
+        source,
+    )
+
+
+def _find_start_game_calls(source_root: Path) -> list[str]:
+    """Find direct StartGame() call expressions in non-vendored SAMP C++."""
+    source_dir = source_root / "app/src/main/cpp/samp"
+    if not source_dir.is_dir():
+        raise AuditError(f"missing SAMP source directory: {source_dir}")
+
+    call_pattern = re.compile(r"\bStartGame\s*\(\s*\)\s*;")
+    call_sites: list[str] = []
+    for path in sorted(source_dir.rglob("*.cpp")):
+        if "vendor" in path.parts:
+            continue
+        relative_path = path.relative_to(source_root).as_posix()
+        # Source files may contain legacy non-UTF-8 comments; preserve ASCII identifiers.
+        source = path.read_text(encoding="utf-8", errors="replace")
+        source = _strip_cpp_comments_and_literals(source)
+        for match in call_pattern.finditer(source):
+            line_number = source.count("\n", 0, match.start()) + 1
+            call_sites.append(f"{relative_path}:{line_number}")
+    return call_sites
 
 
 def audit_source_tree(source_root: Path, profile: str) -> list[str]:
@@ -329,7 +367,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
             "CGame::InjectHooks",
         )
-        compact_inject = re.sub(r"\s+", "", inject_game_hooks)
+        compact_inject = re.sub(r"\s+", "", _strip_cpp_comments(inject_game_hooks))
         if (
             'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
             not in compact_inject
@@ -358,7 +396,7 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             r"\bvoid\s+InstallHooks\s*\(\s*\)",
             "InstallHooks",
         )
-        compact_installer = re.sub(r"\s+", "", hook_installer)
+        compact_installer = re.sub(r"\s+", "", _strip_cpp_comments(hook_installer))
         if (
             'CHook::InlineHook("_Z13Render2dStuffv",&Render2dStuff_hook,&Render2dStuff);'
             not in compact_installer
@@ -372,18 +410,72 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             r"\bvoid\s+CGame::Process\s*\(\s*\)",
             "CGame::Process",
         )
+        start_game_body = extract_function(
+            game_cpp,
+            r"\bvoid\s+CGame::StartGame\s*\(\s*\)",
+            "CGame::StartGame",
+        )
+        if not _has_direct_call(start_game_body, "InstallHooks"):
+            raise AuditError(
+                "CGame::StartGame: InstallHooks call site is missing"
+            )
+        start_game_calls = _find_start_game_calls(source_root)
+
         inject_game_hooks = extract_function(
             game_cpp,
             r"\bvoid\s+CGame::InjectHooks\s*\(\s*\)",
             "CGame::InjectHooks",
         )
-        compact_inject = re.sub(r"\s+", "", inject_game_hooks)
+        compact_inject = re.sub(r"\s+", "", _strip_cpp_comments(inject_game_hooks))
         if (
             'CHook::Redirect("_ZN5CGame7ProcessEv",&CGame::Process);'
             not in compact_inject
         ):
             raise AuditError(
                 "CGame::InjectHooks: engine Process redirect is missing"
+            )
+
+        # Main menu update is hooked during JNI startup. Its callback enters SAMP,
+        # which starts CGame and installs the existing Render2d frame hook.
+        compact_special = re.sub(r"\s+", "", _strip_cpp_comments(install_special_hooks))
+        if (
+            'CHook::InlineHook("_ZN14MainMenuScreen6UpdateEf",&MainMenuScreen__Update_hook,&MainMenuScreen__Update);'
+            not in compact_special
+        ):
+            raise AuditError(
+                "InstallSpecialHooks: MainMenuScreen::Update hook registration is missing"
+            )
+
+        _require_in_order(
+            jni_onload,
+            ("InstallSpecialHooks();", "pGame = new CGame();"),
+            "JNI_OnLoad",
+        )
+
+        main_menu_update = extract_function(
+            game_hooks,
+            r"\bunsigned\s+int\s+MainMenuScreen__Update_hook\s*\(",
+            "MainMenuScreen__Update_hook",
+        )
+        _require_in_order(
+            main_menu_update,
+            ("MainMenuScreen__Update(thiz, a2);", "MainMenu_OnStartSAMP();"),
+            "MainMenuScreen__Update_hook",
+        )
+
+        main_menu_start = extract_function(
+            game_hooks,
+            r"\bvoid\s+MainMenu_OnStartSAMP\s*\(\s*\)",
+            "MainMenu_OnStartSAMP",
+        )
+        _require_in_order(
+            main_menu_start,
+            ("if(g_bPlaySAMP) return;", "pGame->StartGame();", "g_bPlaySAMP = true;"),
+            "MainMenu_OnStartSAMP",
+        )
+        if not any(site.startswith("app/src/main/cpp/samp/game/hooks.cpp:") for site in start_game_calls):
+            raise AuditError(
+                "MainMenu_OnStartSAMP: direct pGame->StartGame() callsite was not found"
             )
 
         game_thread = _read(
@@ -448,9 +540,11 @@ def audit_source_tree(source_root: Path, profile: str) -> list[str]:
             )
         else:
             frame_loop_result = (
-                f"{profile}: CGame::Process has no MainLoop call and InstallHooks "
-                "is not called by the audited JNI_OnLoad -> InstallSpecialHooks "
-                "path; the live MainLoop network tick is NOT confirmed"
+                f"{profile}: JNI_OnLoad -> InstallSpecialHooks -> "
+                "MainMenuScreen::Update hook -> MainMenu_OnStartSAMP -> "
+                "CGame::StartGame -> InstallHooks -> Render2dStuff_hook -> "
+                "MainLoop -> CNetGame::Process source path confirmed; "
+                "runtime callback ordering and thread identity remain unverified"
             )
     else:
         raise AuditError(
