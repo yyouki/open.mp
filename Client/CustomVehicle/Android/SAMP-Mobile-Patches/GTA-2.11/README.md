@@ -42,12 +42,34 @@ git apply --check "$PATCH"
 git apply "$PATCH"
 ```
 
-Build a development APK from that fork, install it on a test device, then
-collect Android logcat output and filter for `CV_THREAD_PROBE`.
+## Automated diagnostic APK build
 
-## Expected interpretation
+The workflow
+[`Custom vehicle GTA-2.11 diagnostic APK`](../../../../.github/workflows/custom-vehicle-gta211-diagnostic-apk.yml)
+checks out the pinned source revision, applies this patch, builds the debug
+ARM64 APK, verifies that ARM64 native libraries are packaged, and uploads the
+APK plus a SHA-256 build manifest as a GitHub Actions artifact.
 
-Compare the `tid=` values for:
+Run it manually with **Actions → Custom vehicle GTA-2.11 diagnostic APK →
+Run workflow**, or let it run when the patch/workflow files change. The
+artifact is named `gta211-diagnostic-apk-arm64` and is retained for seven days.
+
+This is a debug APK for instrumentation on a test device, not a production
+client or a Play Store release. It is built from the pinned SAMP-Mobile source
+without committing changes to the upstream `kuzia15/SAMP-Mobile` repository.
+
+## Runtime log collection
+
+Install the debug APK on a test device, connect to a test server, and collect
+Android logs:
+
+```sh
+adb logcat -c
+adb logcat -s AXL
+```
+
+Filter the captured output for `CV_THREAD_PROBE`. Compare the `tid=` values
+for:
 
 - `phase=render2d`
 - `phase=netgame_process`
