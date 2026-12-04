@@ -46,6 +46,8 @@ jobs:
           git -C "$RUNNER_TEMP/samp-mobile" diff --stat
           grep -q '#include "samp_widgets/playertablist.h"' \
             "$RUNNER_TEMP/samp-mobile/app/src/main/cpp/samp/gui/gui.h"
+          grep -q '#include "rgba.h"' \
+            "$RUNNER_TEMP/samp-mobile/app/src/main/cpp/samp/game/rgba.cpp"
 
       - name: Verify diagnostic probe coverage
         run: |
