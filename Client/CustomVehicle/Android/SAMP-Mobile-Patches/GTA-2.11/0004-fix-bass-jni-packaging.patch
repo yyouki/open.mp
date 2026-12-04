@@ -5,7 +5,8 @@ diff --git a/app/build.gradle.kts b/app/build.gradle.kts
      packaging {
          jniLibs {
              excludes.add("META-INF/*")
-+            // Keep one entry for each BASS library when Gradle merges native inputs.
++            // CMake and jniLibs use the same BASS binary after the link fix.
++            // Keep one APK entry for each library when Gradle merges inputs.
              pickFirsts.add("**/libbass.so")
              pickFirsts.add("**/libbass_ssl.so")
          }
