@@ -1,0 +1,12 @@
+diff --git a/app/src/main/cpp/samp/gui/gui.h b/app/src/main/cpp/samp/gui/gui.h
+--- a/app/src/main/cpp/samp/gui/gui.h
++++ b/app/src/main/cpp/samp/gui/gui.h
+@@ -22,7 +22,7 @@
+ #include "samp_widgets/chat.h"
+ #include "samp_widgets/spawn.h"
+ #include "samp_widgets/buttonpanel.h"
+-#include "samp_widgets/playerTabList.h"
++#include "samp_widgets/playertablist.h"
+ #include "samp_widgets/voicebutton.h"
+ 
+ #include "samp_widgets/dialogs/dialog.h"
