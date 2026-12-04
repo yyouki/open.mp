@@ -68,11 +68,12 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
+          accept-android-sdk-licenses: 'yes'
+          log-accepted-android-sdk-licenses: 'false'
 
       - name: Install pinned Android build packages
         shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-36" \
