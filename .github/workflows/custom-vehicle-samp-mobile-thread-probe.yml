@@ -1,0 +1,53 @@
+name: Custom vehicle GTA-2.11 runtime probe patch validation
+
+on:
+  push:
+    paths:
+      - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/**"
+      - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/README.md"
+      - ".github/workflows/custom-vehicle-samp-mobile-thread-probe.yml"
+  pull_request:
+    paths:
+      - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/**"
+      - "Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/README.md"
+      - ".github/workflows/custom-vehicle-samp-mobile-thread-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  patch-check:
+    name: Apply diagnostic patch to pinned GTA-2.11 source
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout open.mp integration repository
+        uses: actions/checkout@v4
+
+      - name: Fetch pinned SAMP-Mobile source revision
+        env:
+          REVISION: 0a805d4c3d1adbc0baccd02125901f9987cb1ab1
+        run: |
+          git init "$RUNNER_TEMP/samp-mobile"
+          git -C "$RUNNER_TEMP/samp-mobile" remote add origin \
+            https://github.com/kuzia15/SAMP-Mobile.git
+          git -C "$RUNNER_TEMP/samp-mobile" fetch --depth=1 origin "$REVISION"
+          git -C "$RUNNER_TEMP/samp-mobile" checkout --detach FETCH_HEAD
+
+      - name: Verify patch applies cleanly
+        run: |
+          git -C "$RUNNER_TEMP/samp-mobile" apply --check \
+            "$GITHUB_WORKSPACE/Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch"
+          git -C "$RUNNER_TEMP/samp-mobile" apply \
+            "$GITHUB_WORKSPACE/Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch"
+          git -C "$RUNNER_TEMP/samp-mobile" diff --check
+          git -C "$RUNNER_TEMP/samp-mobile" diff --stat
+
+      - name: Verify diagnostic probe coverage
+        run: |
+          test "$(grep -c '\[CV_THREAD_PROBE\]' \
+            Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch)" -ge 5
+          grep -q 'phase=render2d' Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch
+          grep -q 'phase=netgame_process' Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch
+          grep -q 'phase=rpc_callback' Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch
+          grep -q 'phase=netgame_destroy_begin' Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch

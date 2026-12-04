@@ -262,3 +262,20 @@ and direct one-byte outbound serialization, and reports the missing
 SAMP-Mobile extension registrations as **PENDING** until all eight are
 registered and unregistered symmetrically. It does not change upstream
 SAMP-Mobile or claim runtime interoperability.
+
+
+## GTA-2.11 runtime thread probe
+
+A diagnostics-only patch is stored in
+[`SAMP-Mobile-Patches/GTA-2.11`](../SAMP-Mobile-Patches/GTA-2.11/README.md)
+and validated against the pinned candidate source by CI. It records the
+thread ID at Render2d, `CNetGame::Process()`, RPC callback dispatch, and
+network-game teardown. The expected synchronous call path should report the
+same Linux TID at Render2d, NetGame processing, and the RPC callback. This
+must be confirmed with logs from an actual built APK; the static audit cannot
+prove runtime thread identity.
+
+The patch does not register RPC 220-227, alter RPC payloads, or enable model
+loading. Initially compare stock RPC 164 callback logs. Keep all model and
+asset operations disabled until the runtime evidence, APK fingerprints, and
+per-binary RenderWare/vehicle layouts have been independently verified.

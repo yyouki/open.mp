@@ -1,0 +1,81 @@
+diff --git a/app/src/main/cpp/samp/game/hooks.cpp b/app/src/main/cpp/samp/game/hooks.cpp
+--- a/app/src/main/cpp/samp/game/hooks.cpp
++++ b/app/src/main/cpp/samp/game/hooks.cpp
+@@ -136,6 +136,12 @@
+ void Render2dStuff_hook()
+ {
+     Render2dStuff();
++    static uint32_t s_customVehicleProbeFrame = 0u;
++    const uint32_t frame = __atomic_add_fetch(&s_customVehicleProbeFrame, 1u, __ATOMIC_RELAXED);
++    if (frame == 1u || frame % 300u == 0u)
++    {
++        LOGI("[CV_THREAD_PROBE] phase=render2d tid=%d frame=%u", gettid(), frame);
++    }
+     MainLoop();
+ 
+     if (pNetGame && pGame && !pGame->IsGamePaused())
+@@ -1498,9 +1498,11 @@
+ void MainMenu_OnStartSAMP()
+ {
+     if(g_bPlaySAMP) return;
+     //InitInMenu();
++    LOGI("[CV_THREAD_PROBE] phase=samp_start_begin tid=%d pGame=%p", gettid(), (void*)pGame);
+     pGame->StartGame();
++    LOGI("[CV_THREAD_PROBE] phase=samp_start_end tid=%d", gettid());
+ 
+     CHook::CallFunction<void>(g_libGTASA + 0x718FCC); //  Menu_NewGame();
+ 
+ 
+diff --git a/app/src/main/cpp/samp/net/netgame.cpp b/app/src/main/cpp/samp/net/netgame.cpp
+--- a/app/src/main/cpp/samp/net/netgame.cpp
++++ b/app/src/main/cpp/samp/net/netgame.cpp
+@@ -109,5 +109,6 @@
+ CNetGame::~CNetGame()
+ {
++	LOGI("[CV_THREAD_PROBE] phase=netgame_destroy_begin tid=%d", gettid());
+ 	// voice
+ 	//Network::OnRaknetDisconnect();
+ 
+@@ -206,5 +207,11 @@
+ void CNetGame::Process()
+ {
++	static uint32_t s_customVehicleProbeProcessTicks = 0u;
++	const uint32_t tick = __atomic_add_fetch(&s_customVehicleProbeProcessTicks, 1u, __ATOMIC_RELAXED);
++	if (tick == 1u || tick % 300u == 0u)
++	{
++		LOGI("[CV_THREAD_PROBE] phase=netgame_process tid=%d tick=%u state=%d", gettid(), tick, GetGameState());
++	}
+ 	static uint32_t time = GetTickCount();
+ 	bool bProcess = false;
+ 	if (GetTickCount() - time >= 1000 / 30)
+diff --git a/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp b/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
+--- a/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
++++ b/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
+@@ -2891,8 +2891,16 @@
+ 		return false;
+ 	}
+ 
++	const bool isCustomVehicleThreadProbeRpc =
++		node->uniqueIdentifier == 164
++		|| (node->uniqueIdentifier >= 220 && node->uniqueIdentifier <= 227);
++
+ 	// Call the function
+ 	if ( rpcParms.numberOfBitsOfData == 0 )
+ 	{
++		if (isCustomVehicleThreadProbeRpc)
++		{
++			LOGI("[CV_THREAD_PROBE] phase=rpc_callback tid=%d rpc=%d bits=%u branch=zero", gettid(), node->uniqueIdentifier, rpcParms.numberOfBitsOfData);
++		}
+ 		node->staticFunctionPointer( &rpcParms );
+ 	}
+@@ -2938,5 +2946,9 @@
+ 
+ 		// Call the function callback
+ 		rpcParms.input=userData;
++		if (isCustomVehicleThreadProbeRpc)
++		{
++			LOGI("[CV_THREAD_PROBE] phase=rpc_callback tid=%d rpc=%d bits=%u branch=payload", gettid(), node->uniqueIdentifier, rpcParms.numberOfBitsOfData);
++		}
+ 		node->staticFunctionPointer( &rpcParms );
+ 
+ 		if (usedAlloca==false)
