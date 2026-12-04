@@ -1,0 +1,14 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -22,6 +22,10 @@ android {
+     packaging {
+         jniLibs {
+             excludes.add("META-INF/*")
++            // BASS also appears as a CMake imported dependency. Keep one APK entry
++            // for each runtime library instead of failing on duplicate paths.
++            pickFirsts.add("**/libbass.so")
++            pickFirsts.add("**/libbass_ssl.so")
+         }
+         resources {
+             excludes.add("META-INF/*")
