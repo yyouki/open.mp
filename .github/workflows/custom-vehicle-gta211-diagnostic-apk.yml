@@ -20,7 +20,7 @@ concurrency:
 
 env:
   SAMP_MOBILE_REVISION: 0a805d4c3d1adbc0baccd02125901f9987cb1ab1
-  PATCH_PATH: Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11/0001-runtime-thread-probe.patch
+  PATCH_DIR: Client/CustomVehicle/Android/SAMP-Mobile-Patches/GTA-2.11
 
 jobs:
   diagnostic-apk:
@@ -49,12 +49,15 @@ jobs:
           test "$actual" = "$SAMP_MOBILE_REVISION"
           echo "SAMP-Mobile revision: $actual"
 
-      - name: Apply diagnostics-only thread probe
+      - name: Apply pinned diagnostic and Linux build patches
         shell: bash
         run: |
-          test -f "$PATCH_PATH"
-          git -C build/samp-mobile apply --check "$GITHUB_WORKSPACE/$PATCH_PATH"
-          git -C build/samp-mobile apply "$GITHUB_WORKSPACE/$PATCH_PATH"
+          # Apply the numbered patch set in order against the pinned source.
+          for patch in "$GITHUB_WORKSPACE/$PATCH_DIR"/000*.patch; do
+            test -f "$patch"
+            git -C build/samp-mobile apply --check "$patch"
+            git -C build/samp-mobile apply "$patch"
+          done
           git -C build/samp-mobile diff --check
           git -C build/samp-mobile diff --stat
 
@@ -108,7 +111,11 @@ jobs:
             echo "Purpose: diagnostics-only Android thread probe"
             echo "SAMP-Mobile repository: https://github.com/kuzia15/SAMP-Mobile"
             echo "SAMP-Mobile revision: $SAMP_MOBILE_REVISION"
-            echo "Probe patch: $PATCH_PATH"
+            echo "Applied patch directory: $PATCH_DIR"
+            for patch in "$GITHUB_WORKSPACE/$PATCH_DIR"/000*.patch; do
+              echo "Patch SHA-256: $(basename "$patch")"
+              sha256sum "$patch"
+            done
             echo "Application ID: com.gta.game"
             echo "Build variant: debug"
             echo "ABI: arm64-v8a"
