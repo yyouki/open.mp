@@ -150,6 +150,21 @@ as a supported PSDK target. The portable JNI bridge can cross-compile for
 Android x86/x86_64 as well, but that does not make those ABIs supported AML
 game profiles.
 
+## Runtime thread probe
+
+A diagnostics-only patch for the pinned GTA-2.11 candidate is maintained in
+[`SAMP-Mobile-Patches/GTA-2.11`](../SAMP-Mobile-Patches/GTA-2.11/README.md).
+It records `gettid()` at the Render2d hook, SAMP start callback,
+`CNetGame::Process()`, RPC 164 / registered extension callback dispatch, and
+network-game teardown. CI checks that the patch applies to the exact pinned
+source revision. This is a patch artifact for a client fork; it does not
+modify upstream SAMP-Mobile.
+
+The probe does not register extension RPCs or enable vehicle-model operations.
+RPC 164 is the first practical callback to compare. RPC 220-227 only appear
+after those handlers are registered in a later client integration. Keep AML
+diagnostics-only until device logs and APK/library fingerprints are collected.
+
 ## Required next implementation steps
 
 1. Add the ABI v3 export to a concrete SAMP-Mobile host build, with explicit
