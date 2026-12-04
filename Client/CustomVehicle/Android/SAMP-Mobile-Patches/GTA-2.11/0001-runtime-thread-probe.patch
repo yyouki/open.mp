@@ -32,50 +32,50 @@ diff --git a/app/src/main/cpp/samp/net/netgame.cpp b/app/src/main/cpp/samp/net/n
 @@ -109,5 +109,6 @@
  CNetGame::~CNetGame()
  {
-+    Log("[CV_THREAD_PROBE] phase=netgame_destroy_begin tid=%d", gettid());
-     // voice
-     //Network::OnRaknetDisconnect();
++	Log("[CV_THREAD_PROBE] phase=netgame_destroy_begin tid=%d", gettid());
+ 	// voice
+ 	//Network::OnRaknetDisconnect();
  
 @@ -206,5 +207,11 @@
  void CNetGame::Process()
  {
-+    static uint32_t s_customVehicleProbeProcessTicks = 0u;
-+    const uint32_t tick = ++s_customVehicleProbeProcessTicks;
-+    if (tick == 1u || tick % 300u == 0u)
-+    {
-+        Log("[CV_THREAD_PROBE] phase=netgame_process tid=%d tick=%u state=%d", gettid(), tick, GetGameState());
-+    }
-     static uint32_t time = GetTickCount();
-     bool bProcess = false;
-     if (GetTickCount() - time >= 1000 / 30)
++	static uint32_t s_customVehicleProbeProcessTicks = 0u;
++	const uint32_t tick = ++s_customVehicleProbeProcessTicks;
++	if (tick == 1u || tick % 300u == 0u)
++	{
++		Log("[CV_THREAD_PROBE] phase=netgame_process tid=%d tick=%u state=%d", gettid(), tick, GetGameState());
++	}
+ 	static uint32_t time = GetTickCount();
+ 	bool bProcess = false;
+ 	if (GetTickCount() - time >= 1000 / 30)
 diff --git a/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp b/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
 --- a/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
 +++ b/app/src/main/cpp/samp/vendor/raknet/RakPeer.cpp
 @@ -2891,8 +2891,16 @@
-         return false;
-     }
+ 		return false;
+ 	}
  
-+    const bool isCustomVehicleThreadProbeRpc =
-+        node->uniqueIdentifier == 164
-+        || (node->uniqueIdentifier >= 220 && node->uniqueIdentifier <= 227);
++	const bool isCustomVehicleThreadProbeRpc =
++		node->uniqueIdentifier == 164
++		|| (node->uniqueIdentifier >= 220 && node->uniqueIdentifier <= 227);
 +
-     // Call the function
-     if ( rpcParms.numberOfBitsOfData == 0 )
-     {
-+        if (isCustomVehicleThreadProbeRpc)
-+        {
-+            Log("[CV_THREAD_PROBE] phase=rpc_callback tid=%d rpc=%d bits=%u branch=zero", gettid(), node->uniqueIdentifier, rpcParms.numberOfBitsOfData);
-+        }
-         node->staticFunctionPointer( &rpcParms );
-     }
+ 	// Call the function
+ 	if ( rpcParms.numberOfBitsOfData == 0 )
+ 	{
++		if (isCustomVehicleThreadProbeRpc)
++		{
++			Log("[CV_THREAD_PROBE] phase=rpc_callback tid=%d rpc=%d bits=%u branch=zero", gettid(), node->uniqueIdentifier, rpcParms.numberOfBitsOfData);
++		}
+ 		node->staticFunctionPointer( &rpcParms );
+ 	}
 @@ -2938,5 +2946,9 @@
  
-         // Call the function callback
-         rpcParms.input=userData;
-+        if (isCustomVehicleThreadProbeRpc)
-+        {
-+            Log("[CV_THREAD_PROBE] phase=rpc_callback tid=%d rpc=%d bits=%u branch=payload", gettid(), node->uniqueIdentifier, rpcParms.numberOfBitsOfData);
-+        }
-         node->staticFunctionPointer( &rpcParms );
+ 		// Call the function callback
+ 		rpcParms.input=userData;
++		if (isCustomVehicleThreadProbeRpc)
++		{
++			Log("[CV_THREAD_PROBE] phase=rpc_callback tid=%d rpc=%d bits=%u branch=payload", gettid(), node->uniqueIdentifier, rpcParms.numberOfBitsOfData);
++		}
+ 		node->staticFunctionPointer( &rpcParms );
  
-         if (usedAlloca==false)
+ 		if (usedAlloca==false)
