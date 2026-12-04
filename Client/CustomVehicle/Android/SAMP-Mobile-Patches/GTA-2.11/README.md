@@ -29,11 +29,12 @@ The second and third patches make include paths match the actual tracked file
 names on case-sensitive filesystems. They do not alter vehicle or networking
 behavior.
 
-The fourth patch configures the temporary Android Gradle build to resolve the
-duplicate `libbass.so` and `libbass_ssl.so` APK entries. These libraries are
-present both in the app's `jniLibs` payload and as CMake imported dependencies;
-the packaging rule keeps one entry for each ABI path. It does not change BASS
-code or any game/client behavior.
+The fourth patch redirects the CMake BASS import to the exact same
+`jniLibs` binary used by the application package. On the pinned source, the
+`libbass_ssl.so` copies in both locations are already identical. Gradle's
+`pickFirsts` rules then resolve the duplicate paths without allowing two
+different BASS binaries to compete for the same runtime SONAME. This is a
+temporary build-portability fix and does not change game or vehicle behavior.
 
 ## Apply
 
