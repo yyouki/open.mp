@@ -1,0 +1,22 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -22,6 +22,10 @@ android {
+     packaging {
+         jniLibs {
+             excludes.add("META-INF/*")
++            // CMake and jniLibs use the same BASS binary after the link fix.
++            // Keep one APK entry for each library when Gradle merges inputs.
++            pickFirsts.add("**/libbass.so")
++            pickFirsts.add("**/libbass_ssl.so")
+         }
+         resources {
+             excludes.add("META-INF/*")
+diff --git a/app/src/main/cpp/samp/CMakeLists.txt b/app/src/main/cpp/samp/CMakeLists.txt
+--- a/app/src/main/cpp/samp/CMakeLists.txt
++++ b/app/src/main/cpp/samp/CMakeLists.txt
+@@ -44,3 +44,3 @@ target_link_libraries(samp
+         shadowhook::shadowhook
+-        ${CMAKE_CURRENT_SOURCE_DIR}/vendor/bass/libs/${ANDROID_ABI}/libbass.so
++        ${CMAKE_CURRENT_SOURCE_DIR}/../../jniLibs/${ANDROID_ABI}/libbass.so
+         ${CMAKE_CURRENT_SOURCE_DIR}/vendor/bass/libs/${ANDROID_ABI}/libbass_ssl.so

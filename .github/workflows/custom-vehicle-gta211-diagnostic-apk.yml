@@ -104,6 +104,8 @@ jobs:
 
           # Confirm the APK contains ARM64 native libraries from this build.
           unzip -Z1 "$apk" | grep -Eq '^lib/arm64-v8a/[^/]+\.so$'
+          unzip -Z1 "$apk" | grep -Fxq 'lib/arm64-v8a/libbass.so'
+          unzip -Z1 "$apk" | grep -Fxq 'lib/arm64-v8a/libbass_ssl.so'
 
           mkdir -p dist/gta211-diagnostic
           cp "$apk" dist/gta211-diagnostic/GTA-2.11-diagnostic-debug.apk
